@@ -22,6 +22,7 @@ class DatabaseUnavailableError(RuntimeError):
 
 
 DB_LOCK = threading.RLock()
+_SCHEMA_READY = False
 
 
 def get_database_url():
@@ -49,7 +50,10 @@ def _connect():
 
 
 def init_postgres_schema():
-    """Idempotently create SoulSync PostgreSQL tables, constraints, and indexes."""
+    """Idempotently create SoulSync PostgreSQL tables, constraints, and indexes once per process."""
+    global _SCHEMA_READY
+    if _SCHEMA_READY:
+        return
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute("""
@@ -95,6 +99,7 @@ def init_postgres_schema():
                 );
             """)
         conn.commit()
+    _SCHEMA_READY = True
 
 
 def check_db_health():
@@ -140,32 +145,53 @@ def load_pg_db(ensure_fn, fallback_seed_file=None):
 
 
 def save_pg_db(db):
-    """Atomically persist all collections and relational mirror tables inside one transaction."""
+    """Atomically persist all collections and relational mirror tables inside one fast batch transaction."""
     with DB_LOCK:
         try:
             with _connect() as conn:
                 with conn.cursor() as cur:
-                    for key, val in db.items():
-                        cur.execute(
+                    col_rows = [
+                        (key, json.dumps(val, ensure_ascii=False))
+                        for key, val in db.items()
+                    ]
+                    if col_rows:
+                        psycopg2.extras.execute_values(
+                            cur,
                             """
                             INSERT INTO soulsync_collections (collection_key, payload, updated_at)
-                            VALUES (%s, %s::jsonb, NOW())
+                            VALUES %s
                             ON CONFLICT (collection_key)
                             DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW();
                             """,
-                            (key, json.dumps(val, ensure_ascii=False)),
+                            col_rows,
+                            template="(%s, %s::jsonb, NOW())",
                         )
 
+                    user_rows = []
                     for u in db.get("users", []):
                         uid = str(u.get("id") or "")
                         email = str(u.get("email") or "").strip().lower()
-                        if not uid or not email:
-                            continue
-                        cur.execute(
+                        if uid and email:
+                            user_rows.append((
+                                uid,
+                                email,
+                                str(u.get("name") or "Partner"),
+                                u.get("couple_id"),
+                                bool(u.get("is_verified", False)),
+                                bool(u.get("is_active", True)),
+                                u.get("password_hash"),
+                                u.get("invite_code"),
+                                u.get("social_provider"),
+                                u.get("social_account"),
+                                u.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                            ))
+                    if user_rows:
+                        psycopg2.extras.execute_values(
+                            cur,
                             """
                             INSERT INTO soulsync_users
                                 (id, email, name, couple_id, is_verified, is_active, password_hash, invite_code, social_provider, social_account, created_at, updated_at)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                            VALUES %s
                             ON CONFLICT (id) DO UPDATE SET
                                 email = EXCLUDED.email,
                                 name = EXCLUDED.name,
@@ -178,29 +204,28 @@ def save_pg_db(db):
                                 social_account = EXCLUDED.social_account,
                                 updated_at = NOW();
                             """,
-                            (
-                                uid,
-                                email,
-                                str(u.get("name") or "Partner"),
-                                u.get("couple_id"),
-                                bool(u.get("is_verified", False)),
-                                bool(u.get("is_active", True)),
-                                u.get("password_hash"),
-                                u.get("invite_code"),
-                                u.get("social_provider"),
-                                u.get("social_account"),
-                                u.get("created_at") or datetime.now(timezone.utc).isoformat(),
-                            ),
+                            user_rows,
+                            template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
                         )
 
-                    for c in db.get("couples", []):
-                        cid = str(c.get("id") or "")
-                        if not cid:
-                            continue
-                        cur.execute(
+                    couple_rows = [
+                        (
+                            str(c.get("id")),
+                            c.get("code"),
+                            c.get("p1_id"),
+                            c.get("p2_id"),
+                            c.get("status"),
+                            c.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                        )
+                        for c in db.get("couples", [])
+                        if c.get("id")
+                    ]
+                    if couple_rows:
+                        psycopg2.extras.execute_values(
+                            cur,
                             """
                             INSERT INTO soulsync_couples (id, code, p1_id, p2_id, status, created_at, updated_at)
-                            VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                            VALUES %s
                             ON CONFLICT (id) DO UPDATE SET
                                 code = EXCLUDED.code,
                                 p1_id = EXCLUDED.p1_id,
@@ -208,32 +233,34 @@ def save_pg_db(db):
                                 status = EXCLUDED.status,
                                 updated_at = NOW();
                             """,
-                            (
-                                cid,
-                                c.get("code"),
-                                c.get("p1_id"),
-                                c.get("p2_id"),
-                                c.get("status"),
-                                c.get("created_at") or datetime.now(timezone.utc).isoformat(),
-                            ),
+                            couple_rows,
+                            template="(%s, %s, %s, %s, %s, %s, NOW())",
                         )
 
-                    for a in db.get("admins", []):
-                        aid = str(a.get("id") or "")
-                        aemail = str(a.get("email") or "").strip().lower()
-                        if not aid or not aemail:
-                            continue
-                        cur.execute(
+                    admin_rows = [
+                        (
+                            str(a.get("id")),
+                            str(a.get("email") or "").strip().lower(),
+                            str(a.get("role") or "Admin"),
+                            bool(a.get("is_active", True)),
+                        )
+                        for a in db.get("admins", [])
+                        if a.get("id") and a.get("email")
+                    ]
+                    if admin_rows:
+                        psycopg2.extras.execute_values(
+                            cur,
                             """
                             INSERT INTO soulsync_admins (id, email, role, is_active, updated_at)
-                            VALUES (%s, %s, %s, %s, NOW())
+                            VALUES %s
                             ON CONFLICT (id) DO UPDATE SET
                                 email = EXCLUDED.email,
                                 role = EXCLUDED.role,
                                 is_active = EXCLUDED.is_active,
                                 updated_at = NOW();
                             """,
-                            (aid, aemail, str(a.get("role") or "Admin"), bool(a.get("is_active", True))),
+                            admin_rows,
+                            template="(%s, %s, %s, %s, NOW())",
                         )
                 conn.commit()
         except DatabaseUnavailableError:
