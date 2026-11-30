@@ -1532,7 +1532,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             }).encode("utf-8"))
 
         # 9. ADMIN CREATE USER
-        if path == "/api/users":
+        elif path == "/api/users":
             name = (data.get("name") or "").strip()
             email = (data.get("email") or "").strip().lower()
             partner = (data.get("partner") or "Partner").strip()
