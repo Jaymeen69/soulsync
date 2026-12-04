@@ -168,8 +168,11 @@ def verify_google_id_token(id_token):
     if not email or not email_verified:
         raise ValueError("Google account email is not verified.")
 
-    allowed_aud = (os.environ.get("GOOGLE_OAUTH_CLIENT_ID") or "").strip()
-    if allowed_aud and claims.get("aud") != allowed_aud:
+    allowed_aud = (
+        os.environ.get("GOOGLE_OAUTH_CLIENT_ID")
+        or "115913032385-sq6pok10g5nrojg7vdbkfthhfk2bh2e7.apps.googleusercontent.com"
+    ).strip()
+    if not allowed_aud or claims.get("aud") != allowed_aud:
         raise ValueError("Google token audience mismatch.")
 
     name = (claims.get("name") or email.split("@")[0]).strip()

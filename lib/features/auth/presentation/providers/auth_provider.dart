@@ -283,7 +283,10 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
 
   /// 4B. Sign in with genuine Google ID token verified server-side
   Future<SoulSyncUser> signInWithGoogle() async {
-    final googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+    final googleSignIn = GoogleSignIn(
+      scopes: ['email', 'profile'],
+      serverClientId: '115913032385-sq6pok10g5nrojg7vdbkfthhfk2bh2e7.apps.googleusercontent.com',
+    );
     final account = await googleSignIn.signIn();
     if (account == null) {
       throw Exception('Google Sign-In was cancelled.');
