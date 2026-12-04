@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../../core/network/api_error_handler.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/theme_provider.dart';
 import '../../../../shared/utils/validators.dart';
@@ -20,18 +23,65 @@ class ProfileScreen extends ConsumerStatefulWidget {
 }
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
-  // Notification Preferences
+  // Notification Preferences (backed by PostgreSQL)
   bool _notifChat = true;
+  bool _notifVoice = true;
+  bool _notifCalls = true;
   bool _notifPulses = true;
+  bool _notifMood = true;
   bool _notifQuestions = true;
-  bool _notifStreaks = true;
+  bool _notifGifts = true;
+  bool _notifLetters = true;
+  bool _notifReunion = true;
+  bool _notifSafety = true;
+  bool _notifSound = true;
+  bool _notifVibration = true;
   bool _notifQuietHours = false;
 
-  // Privacy Preferences
+  // Privacy Preferences (backed by PostgreSQL)
   bool _showOnlineStatus = true;
   bool _showLastSeen = true;
   bool _readReceipts = true;
-  bool _strictPrivacy = true;
+  bool _shareMood = true;
+  bool _shareLocation = true;
+  bool _hideNotifPreview = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBackendPreferences();
+  }
+
+  Future<void> _loadBackendPreferences() async {
+    try {
+      final prefs = await ref.read(authRepositoryProvider).fetchPreferences();
+      final priv = prefs['privacy'] as Map<String, dynamic>? ?? {};
+      final notif = prefs['notifications'] as Map<String, dynamic>? ?? {};
+      if (!mounted) return;
+      setState(() {
+        _showOnlineStatus = priv['show_online_status'] as bool? ?? true;
+        _showLastSeen = priv['show_last_seen'] as bool? ?? true;
+        _readReceipts = priv['read_receipts'] as bool? ?? true;
+        _shareMood = priv['share_mood'] as bool? ?? true;
+        _shareLocation = priv['share_location'] as bool? ?? true;
+        _hideNotifPreview = priv['hide_notification_preview'] as bool? ?? false;
+
+        _notifChat = notif['chat'] as bool? ?? true;
+        _notifVoice = notif['voice_messages'] as bool? ?? true;
+        _notifCalls = notif['calls'] as bool? ?? true;
+        _notifPulses = notif['love_pulse'] as bool? ?? true;
+        _notifMood = notif['mood_sync'] as bool? ?? true;
+        _notifQuestions = notif['daily_questions'] as bool? ?? true;
+        _notifGifts = notif['gifts'] as bool? ?? true;
+        _notifLetters = notif['letters'] as bool? ?? true;
+        _notifReunion = notif['reunion_anniversary'] as bool? ?? true;
+        _notifSafety = notif['safety_alerts'] as bool? ?? true;
+        _notifSound = notif['sound'] as bool? ?? true;
+        _notifVibration = notif['vibration'] as bool? ?? true;
+        _notifQuietHours = notif['quiet_hours_enabled'] as bool? ?? false;
+      });
+    } catch (_) {}
+  }
 
   final List<String> _avatars = [
     'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
@@ -465,17 +515,24 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
             onPressed: () async {
               if (!formKey.currentState!.validate()) return;
-              Navigator.pop(ctx);
-              await http.post(
-                Uri.parse('${AuthNotifier.apiBaseUrl}/api/account/change-password'),
-                headers: {'Content-Type': 'application/json'},
-                body: jsonEncode({
-                  'user_id': user.id,
-                  'old_password': currentPwCtrl.text,
-                  'new_password': newPwCtrl.text,
-                }),
-              );
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✨ Password changed successfully!')));
+              try {
+                await ref.read(authRepositoryProvider).changePassword(
+                      oldPassword: currentPwCtrl.text,
+                      newPassword: newPwCtrl.text,
+                    );
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Password changed successfully! Other sessions signed out.')),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))),
+                  );
+                }
+              }
             },
             child: const Text('Update Password'),
           ),
@@ -485,6 +542,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   void _showNotificationPreferencesDialog() {
+    bool isSaving = false;
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -495,53 +553,60 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                SwitchListTile(
-                  title: const Text('Couple Chat Messages', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Real-time alerts when partner whispers', style: TextStyle(fontSize: 11)),
-                  value: _notifChat,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _notifChat = v),
-                ),
-                SwitchListTile(
-                  title: const Text('Love Pulses & Touches', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Haptic buzz when partner sends hugs/kisses', style: TextStyle(fontSize: 11)),
-                  value: _notifPulses,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _notifPulses = v),
-                ),
-                SwitchListTile(
-                  title: const Text('Daily Couple Questions', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Daily prompt reminder for both partners', style: TextStyle(fontSize: 11)),
-                  value: _notifQuestions,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _notifQuestions = v),
-                ),
-                SwitchListTile(
-                  title: const Text('Streak Milestones', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Celebrations and streak protection alerts', style: TextStyle(fontSize: 11)),
-                  value: _notifStreaks,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _notifStreaks = v),
-                ),
-                SwitchListTile(
-                  title: const Text('Quiet Hours (Sleep Mode)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Silence non-urgent alerts between 11 PM and 7 AM', style: TextStyle(fontSize: 11)),
-                  value: _notifQuietHours,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _notifQuietHours = v),
-                ),
+                SwitchListTile(title: const Text('Couple Chat Messages', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifChat, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifChat = v)),
+                SwitchListTile(title: const Text('Voice Messages', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifVoice, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifVoice = v)),
+                SwitchListTile(title: const Text('Voice & Video Calls', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifCalls, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifCalls = v)),
+                SwitchListTile(title: const Text('Love Pulses', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifPulses, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifPulses = v)),
+                SwitchListTile(title: const Text('Mood Sync Updates', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifMood, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifMood = v)),
+                SwitchListTile(title: const Text('Daily Questions', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifQuestions, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifQuestions = v)),
+                SwitchListTile(title: const Text('Gifts & Surprises', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifGifts, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifGifts = v)),
+                SwitchListTile(title: const Text('Love Letters & Schedules', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifLetters, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifLetters = v)),
+                SwitchListTile(title: const Text('Reunion & Anniversary Reminders', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifReunion, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifReunion = v)),
+                SwitchListTile(title: const Text('Safety & Speed Alerts (Non-SOS)', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifSafety, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifSafety = v)),
+                const Divider(),
+                SwitchListTile(title: const Text('Notification Sound', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifSound, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifSound = v)),
+                SwitchListTile(title: const Text('Vibration', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifVibration, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifVibration = v)),
+                SwitchListTile(title: const Text('Quiet Hours (11 PM – 7 AM UTC)', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Emergency SOS alerts bypass quiet hours', style: TextStyle(fontSize: 11)), value: _notifQuietHours, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifQuietHours = v)),
               ],
             ),
           ),
           actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-              onPressed: () {
-                Navigator.pop(ctx);
-                setState(() {});
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Preferences saved!')));
-              },
-              child: const Text('Done'),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      setDlgState(() => isSaving = true);
+                      try {
+                        await ref.read(authRepositoryProvider).savePreferences(notifications: {
+                              'chat': _notifChat,
+                              'voice_messages': _notifVoice,
+                              'calls': _notifCalls,
+                              'love_pulse': _notifPulses,
+                              'mood_sync': _notifMood,
+                              'daily_questions': _notifQuestions,
+                              'gifts': _notifGifts,
+                              'letters': _notifLetters,
+                              'reunion_anniversary': _notifReunion,
+                              'safety_alerts': _notifSafety,
+                              'sound': _notifSound,
+                              'vibration': _notifVibration,
+                              'quiet_hours_enabled': _notifQuietHours,
+                            });
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) {
+                          setState(() {});
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Notification preferences saved to your account!')));
+                        }
+                      } catch (e) {
+                        setDlgState(() => isSaving = false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))));
+                        }
+                      }
+                    },
+              child: Text(isSaving ? 'Saving...' : 'Save'),
             ),
           ],
         ),
@@ -550,6 +615,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   void _showPrivacyPreferencesDialog() {
+    bool isSaving = false;
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -560,46 +626,45 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                SwitchListTile(
-                  title: const Text('Online Status Visibility', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Let partner see when you are active', style: TextStyle(fontSize: 11)),
-                  value: _showOnlineStatus,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _showOnlineStatus = v),
-                ),
-                SwitchListTile(
-                  title: const Text('Last Seen Visibility', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Share last active timestamp with partner', style: TextStyle(fontSize: 11)),
-                  value: _showLastSeen,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _showLastSeen = v),
-                ),
-                SwitchListTile(
-                  title: const Text('Message Read Receipts', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Double checkmarks when read', style: TextStyle(fontSize: 11)),
-                  value: _readReceipts,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _readReceipts = v),
-                ),
-                SwitchListTile(
-                  title: const Text('Private Mood Check-ins', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Default private unless checked to share', style: TextStyle(fontSize: 11)),
-                  value: _strictPrivacy,
-                  activeColor: AppColors.primary,
-                  onChanged: (v) => setDlgState(() => _strictPrivacy = v),
-                ),
+                SwitchListTile(title: const Text('Online Status Visibility', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Let partner see when you are active', style: TextStyle(fontSize: 11)), value: _showOnlineStatus, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _showOnlineStatus = v)),
+                SwitchListTile(title: const Text('Last Seen Visibility', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Share last active timestamp with partner', style: TextStyle(fontSize: 11)), value: _showLastSeen, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _showLastSeen = v)),
+                SwitchListTile(title: const Text('Message Read Receipts', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Double checkmarks when read', style: TextStyle(fontSize: 11)), value: _readReceipts, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _readReceipts = v)),
+                SwitchListTile(title: const Text('Share Mood with Partner', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Allow partner to see non-private moods', style: TextStyle(fontSize: 11)), value: _shareMood, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _shareMood = v)),
+                SwitchListTile(title: const Text('Allow Location Sharing', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Consent for SoulSafe location features', style: TextStyle(fontSize: 11)), value: _shareLocation, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _shareLocation = v)),
+                SwitchListTile(title: const Text('Hide Notification Previews', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Mask private message content on lock screen', style: TextStyle(fontSize: 11)), value: _hideNotifPreview, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _hideNotifPreview = v)),
               ],
             ),
           ),
           actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-              onPressed: () {
-                Navigator.pop(ctx);
-                setState(() {});
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Privacy settings updated!')));
-              },
-              child: const Text('Save'),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      setDlgState(() => isSaving = true);
+                      try {
+                        await ref.read(authRepositoryProvider).savePreferences(privacy: {
+                              'show_online_status': _showOnlineStatus,
+                              'show_last_seen': _showLastSeen,
+                              'read_receipts': _readReceipts,
+                              'share_mood': _shareMood,
+                              'share_location': _shareLocation,
+                              'hide_notification_preview': _hideNotifPreview,
+                            });
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) {
+                          setState(() {});
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Privacy settings saved and enforced!')));
+                        }
+                      } catch (e) {
+                        setDlgState(() => isSaving = false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))));
+                        }
+                      }
+                    },
+              child: Text(isSaving ? 'Saving...' : 'Save'),
             ),
           ],
         ),
@@ -608,74 +673,192 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   void _showActiveSessionsDialog(SoulSyncUser user) async {
+    List<Map<String, dynamic>> sessions = [];
+    String? loadErr;
+    bool loading = true;
+
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Active Sessions 📱', style: TextStyle(fontWeight: FontWeight.bold)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Devices currently authenticated in your SoulSync account:', style: TextStyle(fontSize: 12, color: ctx.ssTextSecondary)),
-            const SizedBox(height: 14),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.phone_android_rounded, color: AppColors.success),
-              title: const Text('Flutter Mobile (This Device)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-              subtitle: const Text('Active now • IP: 127.0.0.1', style: TextStyle(fontSize: 11)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          if (loading && sessions.isEmpty && loadErr == null) {
+            ref.read(authRepositoryProvider).fetchActiveSessions().then((list) {
+              if (ctx.mounted) {
+                setDlgState(() {
+                  sessions = list;
+                  loading = false;
+                });
+              }
+            }).catchError((e) {
+              if (ctx.mounted) {
+                setDlgState(() {
+                  loadErr = ApiErrorHandler.friendlyMessage(e);
+                  loading = false;
+                });
+              }
+            });
+          }
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Text('Active Sessions 📱', style: TextStyle(fontWeight: FontWeight.bold)),
+            content: SizedBox(
+              width: 340,
+              child: loading
+                  ? const Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  : loadErr != null
+                      ? Text(loadErr!, style: const TextStyle(color: AppColors.error, fontSize: 13))
+                      : sessions.isEmpty
+                          ? const Text('No active sessions found.', style: TextStyle(fontSize: 13))
+                          : SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: sessions.map((s) {
+                                  final isCurrent = s['is_current'] == true;
+                                  return ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(
+                                      isCurrent ? Icons.phone_android_rounded : Icons.devices_other_rounded,
+                                      color: isCurrent ? AppColors.success : ctx.ssTextSecondary,
+                                    ),
+                                    title: Text(
+                                      '${s['device'] ?? 'SoulSync Device'}${isCurrent ? ' (Current)' : ''}',
+                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                                    ),
+                                    subtitle: Text(
+                                      'IP: ${s['ip'] ?? 'unknown'} • ${s['last_seen'] ?? s['created_at'] ?? ''}',
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
             ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.laptop_chromebook_rounded, color: ctx.ssTextSecondary),
-              title: const Text('Chrome Web Simulator', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-              subtitle: const Text('Last seen yesterday • IP: 127.0.0.1', style: TextStyle(fontSize: 11)),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.error, foregroundColor: Colors.white),
-            onPressed: () {
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Logged out from all other devices.')));
-            },
-            child: const Text('Sign Out Other Devices'),
-          ),
-        ],
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: AppColors.error, foregroundColor: Colors.white),
+                onPressed: sessions.isEmpty
+                    ? null
+                    : () async {
+                        try {
+                          final cnt = await ref.read(authRepositoryProvider).revokeOtherSessions();
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Signed out $cnt other active session(s).')),
+                            );
+                          }
+                        } catch (e) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))),
+                            );
+                          }
+                        }
+                      },
+                child: const Text('Sign Out Other Devices'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
   void _showDownloadDataDialog(SoulSyncUser user) async {
+    bool isExporting = false;
+    String? exportResultMsg;
+    String? exportErr;
+    String? exportJson;
+
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Download Personal Data 📦', style: TextStyle(fontWeight: FontWeight.bold)),
-        content: Text(
-          'In accordance with SoulSync Privacy & Data Protection, you can export all your personal data, pulses, logs, and memories in portable JSON format.',
-          style: TextStyle(fontSize: 13, color: ctx.ssTextSecondary),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              try {
-                final res = await http.get(Uri.parse('${AuthNotifier.apiBaseUrl}/api/account/export-data?user_id=${user.id}'));
-                if (res.statusCode == 200) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('📦 Personal data archive prepared and verified!')));
-                }
-              } catch (_) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('📦 Personal data export downloaded.')));
-              }
-            },
-            child: const Text('Export JSON Archive'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('Download Personal Data 📦', style: TextStyle(fontWeight: FontWeight.bold)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Export all your personal profile data, pulses, moods, memories, and love letters in portable JSON format.',
+                style: TextStyle(fontSize: 13, color: ctx.ssTextSecondary),
+              ),
+              if (exportErr != null) ...[
+                const SizedBox(height: 10),
+                Text(exportErr!, style: const TextStyle(color: AppColors.error, fontSize: 12.5)),
+              ],
+              if (exportResultMsg != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.success.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(exportResultMsg!, style: const TextStyle(color: AppColors.success, fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ],
           ),
-        ],
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+            if (exportJson != null)
+              TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: exportJson!));
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Export JSON copied to clipboard!')));
+                  }
+                },
+                child: const Text('Copy JSON'),
+              ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+              onPressed: isExporting
+                  ? null
+                  : () async {
+                      setDlgState(() {
+                        isExporting = true;
+                        exportErr = null;
+                      });
+                      try {
+                        final data = await ref.read(authRepositoryProvider).exportPersonalData();
+                        final pretty = const JsonEncoder.withIndent('  ').convert(data);
+                        String savedInfo = 'Export ready (${pretty.length} bytes).';
+                        if (!kIsWeb) {
+                          final fname = 'soulsync_export_${DateTime.now().millisecondsSinceEpoch}.json';
+                          Directory targetDir = Directory('/storage/emulated/0/Download');
+                          if (!await targetDir.exists()) {
+                            targetDir = Directory.systemTemp;
+                          }
+                          final file = File('${targetDir.path}/$fname');
+                          await file.writeAsString(pretty, flush: true);
+                          savedInfo = 'Saved to: ${file.path}';
+                        } else {
+                          await Clipboard.setData(ClipboardData(text: pretty));
+                          savedInfo = 'Copied JSON export (${pretty.length} bytes) to clipboard.';
+                        }
+                        setDlgState(() {
+                          exportJson = pretty;
+                          exportResultMsg = savedInfo;
+                          isExporting = false;
+                        });
+                      } catch (e) {
+                        setDlgState(() {
+                          exportErr = ApiErrorHandler.friendlyMessage(e);
+                          isExporting = false;
+                        });
+                      }
+                    },
+              child: Text(isExporting ? 'Exporting...' : 'Export JSON Archive'),
+            ),
+          ],
+        ),
       ),
     );
   }

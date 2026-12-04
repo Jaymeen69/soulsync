@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../../../../core/config/api_config.dart';
 import '../../../../core/network/api_error_handler.dart';
+import '../../../../core/services/notification_service.dart';
 
 /// Exception thrown when an account tries to sign in before completing email verification.
 class UnverifiedEmailException implements Exception {
@@ -122,9 +124,18 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
   }
 
   static const String _userPrefsKey = 'soulsync_current_user';
+  static const String _tokenPrefsKey = 'soulsync_session_token';
+  static String? _sessionToken;
 
   /// Primary API URL for central backend shared by Mobile App and Admin Panel
   static String get apiBaseUrl => ApiConfig.baseUrl;
+  static String? get sessionToken => _sessionToken;
+
+  static Map<String, String> authHeaders() => {
+        'Content-Type': 'application/json',
+        if (_sessionToken != null && _sessionToken!.isNotEmpty)
+          'Authorization': 'Bearer $_sessionToken',
+      };
 
   static Future<void> setServerUrl(String url) => ApiConfig.setDebugOverrideUrl(url);
 
@@ -133,10 +144,15 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
       await ApiConfig.initialize();
       ApiConfig.warmUpBackend();
       final prefs = await SharedPreferences.getInstance();
+      _sessionToken = prefs.getString(_tokenPrefsKey);
       final userDataStr = prefs.getString(_userPrefsKey);
       if (userDataStr != null) {
         final map = jsonDecode(userDataStr) as Map<String, dynamic>;
-        state = AsyncValue.data(SoulSyncUser.fromJson(map));
+        final loaded = SoulSyncUser.fromJson(map);
+        state = AsyncValue.data(loaded);
+        if (loaded.isEmailVerified) {
+          NotificationService.initializeForUser(loaded.id);
+        }
       } else {
         state = const AsyncValue.data(null);
       }
@@ -247,7 +263,13 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
       }
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_userPrefsKey, jsonEncode(user.toJson()));
+      final tok = body['token'] as String?;
+      if (tok != null && tok.isNotEmpty) {
+        _sessionToken = tok;
+        await prefs.setString(_tokenPrefsKey, tok);
+      }
       state = AsyncValue.data(user);
+      NotificationService.initializeForUser(user.id);
       return user;
     }
     if (body['needs_verification'] == true) {
@@ -259,28 +281,29 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
     throw Exception(body['error'] ?? 'Invalid email or password.');
   }
 
-  /// 4B. Sign in or register with Google / Other Social Account
-  Future<SoulSyncUser> signInWithSocial({
-    required String provider,
-    required String email,
-    String? displayName,
-    String? socialAccount,
-    String? partnerName,
-  }) async {
-    final cleanEmail = email.trim().toLowerCase();
+  /// 4B. Sign in with genuine Google ID token verified server-side
+  Future<SoulSyncUser> signInWithGoogle() async {
+    final googleSignIn = GoogleSignIn(
+      scopes: ['email', 'profile'],
+      serverClientId: '115913032385-sq6pok10g5nrojg7vdbkfthhfk2bh2e7.apps.googleusercontent.com',
+    );
+    final account = await googleSignIn.signIn();
+    if (account == null) {
+      throw Exception('Google Sign-In was cancelled.');
+    }
+    final auth = await account.authentication;
+    final idToken = auth.idToken;
+    if (idToken == null || idToken.isEmpty) {
+      throw Exception('Google Sign-In is not configured for this build (missing ID token).');
+    }
+
     final res = await http
         .post(
           Uri.parse('$apiBaseUrl/api/auth/social'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
-            'provider': provider.trim().toLowerCase(),
-            'email': cleanEmail,
-            if (displayName != null && displayName.trim().isNotEmpty)
-              'name': displayName.trim(),
-            if (socialAccount != null && socialAccount.trim().isNotEmpty)
-              'social_account': socialAccount.trim(),
-            if (partnerName != null && partnerName.trim().isNotEmpty)
-              'partner': partnerName.trim(),
+            'provider': 'google',
+            'id_token': idToken,
           }),
         )
         .timeout(const Duration(seconds: 55));
@@ -290,10 +313,16 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
       final user = SoulSyncUser.fromJson(body['user'] as Map<String, dynamic>);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_userPrefsKey, jsonEncode(user.toJson()));
+      final tok = body['token'] as String?;
+      if (tok != null && tok.isNotEmpty) {
+        _sessionToken = tok;
+        await prefs.setString(_tokenPrefsKey, tok);
+      }
       state = AsyncValue.data(user);
+      NotificationService.initializeForUser(user.id);
       return user;
     }
-    throw Exception(body['error'] ?? 'Social sign-in failed.');
+    throw Exception(body['error'] ?? 'Google sign-in failed.');
   }
 
   /// 4C. Link or unlink a social account for the current signed-in user
@@ -490,16 +519,161 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
     }
   }
 
-  /// 12. Sign out
+  /// 12. Change Password (enforces server validation & revokes other sessions)
+  Future<void> changePassword({
+    required String oldPassword,
+    required String newPassword,
+  }) async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/account/change-password'),
+          headers: authHeaders(),
+          body: jsonEncode({
+            'user_id': user.id,
+            'old_password': oldPassword,
+            'new_password': newPassword,
+          }),
+        )
+        .timeout(const Duration(seconds: 55));
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode != 200) {
+      throw Exception(body['error'] ?? 'Failed to change password.');
+    }
+  }
+
+  /// 13. Fetch & Save Persistent Privacy + Notification Preferences
+  Future<Map<String, dynamic>> fetchPreferences() async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await ApiErrorHandler.getWithRetry(
+      Uri.parse('$apiBaseUrl/api/account/preferences?user_id=${Uri.encodeComponent(user.id)}'),
+      headers: authHeaders(),
+      timeout: const Duration(seconds: 55),
+    );
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200) return body;
+    throw Exception(body['error'] ?? 'Unable to load preferences.');
+  }
+
+  Future<Map<String, dynamic>> savePreferences({
+    Map<String, dynamic>? privacy,
+    Map<String, dynamic>? notifications,
+  }) async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/account/preferences'),
+          headers: authHeaders(),
+          body: jsonEncode({
+            'user_id': user.id,
+            if (privacy != null) 'privacy': privacy,
+            if (notifications != null) 'notifications': notifications,
+          }),
+        )
+        .timeout(const Duration(seconds: 55));
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200) return body;
+    throw Exception(body['error'] ?? 'Unable to save preferences.');
+  }
+
+  /// 14. Active Sessions & Revocation
+  Future<List<Map<String, dynamic>>> fetchActiveSessions() async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await ApiErrorHandler.getWithRetry(
+      Uri.parse('$apiBaseUrl/api/account/sessions?user_id=${Uri.encodeComponent(user.id)}'),
+      headers: authHeaders(),
+      timeout: const Duration(seconds: 55),
+    );
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200 && body['sessions'] is List) {
+      return (body['sessions'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    throw Exception(body['error'] ?? 'Unable to load active sessions.');
+  }
+
+  Future<int> revokeOtherSessions({String? sessionId}) async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/account/sessions/revoke'),
+          headers: authHeaders(),
+          body: jsonEncode({
+            'user_id': user.id,
+            if (_sessionToken != null) 'current_token': _sessionToken,
+            if (sessionId != null) 'session_id': sessionId,
+          }),
+        )
+        .timeout(const Duration(seconds: 55));
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200) {
+      return (body['revoked_count'] as num?)?.toInt() ?? 0;
+    }
+    throw Exception(body['error'] ?? 'Unable to revoke sessions.');
+  }
+
+  /// 15. Export Personal Data JSON
+  Future<Map<String, dynamic>> exportPersonalData() async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await ApiErrorHandler.getWithRetry(
+      Uri.parse('$apiBaseUrl/api/account/export-data?user_id=${Uri.encodeComponent(user.id)}'),
+      headers: authHeaders(),
+      timeout: const Duration(seconds: 55),
+    );
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200 && body['export'] is Map<String, dynamic>) {
+      return body['export'] as Map<String, dynamic>;
+    }
+    throw Exception(body['error'] ?? 'Failed to export personal data.');
+  }
+
+  /// 16. Sign out (invalidates backend session & unregisters FCM token)
   Future<void> signOut() async {
+    final uid = state.valueOrNull?.id;
+    try {
+      if (uid != null) {
+        await NotificationService.unregisterForUser(uid);
+        await http
+            .post(
+              Uri.parse('$apiBaseUrl/api/auth/logout'),
+              headers: authHeaders(),
+              body: jsonEncode({'user_id': uid, if (_sessionToken != null) 'token': _sessionToken}),
+            )
+            .timeout(const Duration(seconds: 15));
+      }
+    } catch (_) {}
+    _sessionToken = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_userPrefsKey);
+    await prefs.remove(_tokenPrefsKey);
     state = const AsyncValue.data(null);
   }
 
-  /// 13. Delete Account
+  /// 17. Delete Account Permanently (deletes user in PostgreSQL + clears local session)
   Future<void> deleteAccount() async {
-    await signOut();
+    final uid = state.valueOrNull?.id;
+    if (uid == null) throw Exception('User not authenticated.');
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/account/delete'),
+          headers: authHeaders(),
+          body: jsonEncode({'user_id': uid}),
+        )
+        .timeout(const Duration(seconds: 55));
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode != 200) {
+      throw Exception(body['error'] ?? 'Failed to delete account.');
+    }
+    _sessionToken = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_userPrefsKey);
+    await prefs.remove(_tokenPrefsKey);
+    state = const AsyncValue.data(null);
   }
 }
 
