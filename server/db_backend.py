@@ -207,6 +207,11 @@ def save_pg_db(db):
                             user_rows,
                             template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
                         )
+                    active_ids = [r[0] for r in user_rows]
+                    if active_ids:
+                        cur.execute("DELETE FROM soulsync_users WHERE NOT (id = ANY(%s));", (active_ids,))
+                    else:
+                        cur.execute("DELETE FROM soulsync_users;")
 
                     couple_rows = [
                         (

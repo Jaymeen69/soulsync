@@ -10,6 +10,7 @@ import music_module
 import safesync_module
 import email_otp_module
 import db_backend
+import auth_security_module
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, urlencode
 import urllib.request
@@ -231,6 +232,7 @@ def _ensure_db_structure(db):
         db["admin_login_logs"] = []
     music_module.ensure_music_db(db)
     safesync_module.ensure_safety_db(db)
+    auth_security_module.ensure_auth_security_db(db)
 
 DB_LOCK = threading.RLock()
 
@@ -463,12 +465,13 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             couple_id = query.get("couple_id", [""])[0]
             moods = db.get("moods", [])
             
-            # Privacy rule: Partner only sees partner's mood if is_private is False!
+            # Privacy rule: Partner only sees partner's mood if is_private is False and share_mood is enabled!
             user_moods = [m for m in moods if m.get("user_id") == user_id]
             partner_mood = None
             for m in moods:
                 if m.get("couple_id") == couple_id and m.get("user_id") != user_id:
-                    if not m.get("is_private", False):
+                    partner_priv = auth_security_module.get_user_preferences(db, m.get("user_id", ""))["privacy"]
+                    if not m.get("is_private", False) and partner_priv.get("share_mood", True):
                         partner_mood = m
                         break
             self._set_headers(200)
@@ -603,10 +606,23 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             user_id = query.get("user_id", [""])[0]
             typing_info = db.get("typing_status", {}).get(couple_id, {})
             partner_typing = any(uid != user_id and is_typing for uid, is_typing in typing_info.items())
+            partner_user = next((u for u in db.get("users", []) if u.get("couple_id") == couple_id and u.get("id") != user_id), None)
+            partner_online = False
+            partner_last_seen = "Hidden"
+            if partner_user:
+                p_priv = auth_security_module.get_user_preferences(db, partner_user["id"])["privacy"]
+                if p_priv.get("show_online_status", True):
+                    partner_online = any(
+                        s.get("user_id") == partner_user["id"] and s.get("is_active")
+                        for s in db.get("user_sessions", {}).values()
+                    )
+                if p_priv.get("show_last_seen", True):
+                    partner_last_seen = partner_user.get("last_active") or "Recently"
             self._set_headers(200)
             self.wfile.write(json.dumps({
                 "status": "success",
-                "partner_online": True,
+                "partner_online": partner_online,
+                "partner_last_seen": partner_last_seen,
                 "partner_typing": partner_typing
             }).encode("utf-8"))
 
@@ -669,12 +685,21 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/account/sessions":
             user_id = query.get("user_id", [""])[0]
-            sessions = [
-                {"id": "sess_current", "device": "Current Active Device (Flutter Mobile)", "ip": "127.0.0.1", "is_current": True, "created_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M")},
-                {"id": "sess_web", "device": "Chrome Web (Simulator)", "ip": "127.0.0.1", "is_current": False, "created_at": "Yesterday, 19:42"}
-            ]
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            cur_tok = auth_h[7:].strip() if auth_h.startswith("Bearer ") else None
+            sessions = auth_security_module.get_user_sessions_list(db, user_id, current_token=cur_tok)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", "sessions": sessions}).encode("utf-8"))
+
+        elif path == "/api/account/preferences":
+            user_id = query.get("user_id", [""])[0]
+            if not user_id:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "user_id is required."}).encode("utf-8"))
+                return
+            prefs = auth_security_module.get_user_preferences(db, user_id)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", **prefs}).encode("utf-8"))
 
         elif path == "/api/admin/reports":
             admin, err = verify_admin_session(self, db)
@@ -1240,6 +1265,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             u["last_active"] = "Just now"
             if not u.get("invite_code"):
                 u["invite_code"] = gen_code("SOUL")
+            ip = self.client_address[0] if self.client_address else "unknown"
+            token, sess = auth_security_module.create_user_session(
+                db, u, device_label=data.get("device") or self.headers.get("User-Agent") or "SoulSync Mobile App", ip_addr=ip
+            )
             save_db(db)
 
             safe_u = dict(u)
@@ -1249,24 +1278,49 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({
                 "status": "success",
                 "message": "Welcome back to SoulSync!",
+                "token": token,
+                "session": sess,
                 "user": safe_u
             }).encode("utf-8"))
 
-        # 4B. SOCIAL ACCOUNT LOGIN / SIGNUP (Google / Apple / Other)
+        # 4A. USER LOGOUT (Invalidate active session & optional FCM token)
+        elif path == "/api/auth/logout":
+            uid = data.get("user_id")
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            tok = data.get("token") or (auth_h[7:].strip() if auth_h.startswith("Bearer ") else None)
+            if tok and tok in db.get("user_sessions", {}):
+                uid = uid or db["user_sessions"][tok].get("user_id")
+                db["user_sessions"].pop(tok, None)
+            if uid and data.get("unregister_fcm", True):
+                auth_security_module.unregister_fcm_token(db, uid)
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "message": "Signed out securely."}).encode("utf-8"))
+
+        # 4B. VERIFIED GOOGLE SOCIAL LOGIN (Requires genuine Google ID token)
         elif path == "/api/auth/social":
             provider = (data.get("provider") or "google").strip().lower()
-            email = (data.get("email") or "").strip().lower()
-            name = (data.get("name") or data.get("displayName") or "").strip()
-            social_handle = (data.get("social_account") or email).strip()
+            id_token = (data.get("id_token") or "").strip()
             partner_name = (data.get("partner") or "Partner").strip()
 
-            if not email or "@" not in email:
-                self._set_headers(400)
-                self.wfile.write(json.dumps({"error": "A valid email address for your social account is required."}).encode("utf-8"))
+            if provider != "google":
+                self._set_headers(501)
+                self.wfile.write(json.dumps({
+                    "error": f"{provider.title()} Sign-In is disabled until genuine OAuth verification is configured. Please use Email or Google Sign-In."
+                }).encode("utf-8"))
                 return
 
-            if not name:
-                name = email.split("@")[0].replace(".", " ").title()
+            try:
+                claims = auth_security_module.verify_google_id_token(id_token)
+            except ValueError as err:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": str(err)}).encode("utf-8"))
+                return
+
+            email = claims["email"]
+            name = claims["name"]
+            social_handle = email
+            ip = self.client_address[0] if self.client_address else "unknown"
 
             existing = [u for u in db["users"] if u.get("email") == email]
             if existing:
@@ -1285,6 +1339,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 u["social_provider"] = provider
                 u["social_account"] = social_handle
                 self.log_audit(db, email, "SOCIAL_LOGIN", provider, f"Signed in via {provider} ({social_handle})")
+                token, sess = auth_security_module.create_user_session(db, u, device_label="SoulSync Google Sign-In", ip_addr=ip)
                 save_db(db)
                 safe_u = dict(u)
                 safe_u.pop("password_hash", None)
@@ -1292,6 +1347,8 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({
                     "status": "success",
                     "message": f"Signed in with {provider.title()}!",
+                    "token": token,
+                    "session": sess,
                     "user": safe_u
                 }).encode("utf-8"))
                 return
@@ -1340,6 +1397,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             db["couples"].insert(0, new_couple)
 
             self.log_audit(db, email, "SOCIAL_REGISTER", provider, f"Registered & verified via {provider} ({social_handle})")
+            token, sess = auth_security_module.create_user_session(db, new_user, device_label="SoulSync Google Sign-In", ip_addr=ip)
             save_db(db)
 
             safe_u = dict(new_user)
@@ -1348,6 +1406,8 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({
                 "status": "success",
                 "message": f"Account connected with {provider.title()}!",
+                "token": token,
+                "session": sess,
                 "user": safe_u,
                 "couple": new_couple
             }).encode("utf-8"))
@@ -1491,6 +1551,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             matching = [u for u in db["users"] if u.get("email") == email]
             if matching:
                 matching[0]["password_hash"] = hash_pw(new_password)
+                auth_security_module.revoke_user_sessions(db, matching[0]["id"], revoke_all=True)
                 del db["otps"][f"reset_{email}"]
                 self.log_audit(db, email, "USER_RESET_PASSWORD", email, "Self-service password reset via verified OTP")
                 save_db(db)
@@ -2326,17 +2387,113 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 return
             
             # Check old password if provided
-            if old_pw and user.get("password_hash"):
-                old_h = hashlib.sha256(old_pw.encode()).hexdigest()
-                if old_h != user.get("password_hash"):
+            if user.get("password_hash"):
+                if not old_pw or hash_pw(old_pw) != user.get("password_hash"):
                     self._set_headers(400)
-                    self.wfile.write(json.dumps({"error": "Incorrect current password"}).encode("utf-8"))
+                    self.wfile.write(json.dumps({"error": "Incorrect current password."}).encode("utf-8"))
                     return
-            
-            user["password_hash"] = hashlib.sha256(new_pw.encode()).hexdigest()
+
+            is_valid_pw, pw_err = validate_password_complexity(new_pw)
+            if not is_valid_pw:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": pw_err}).encode("utf-8"))
+                return
+
+            user["password_hash"] = hash_pw(new_pw)
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            cur_tok = auth_h[7:].strip() if auth_h.startswith("Bearer ") else None
+            auth_security_module.revoke_user_sessions(db, user_id, current_token=cur_tok, revoke_all=(cur_tok is None))
+            self.log_audit(db, user.get("email", user_id), "PASSWORD_CHANGED", user.get("email", user_id), "User changed password and invalidated other sessions")
             save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", "message": "Password changed successfully"}).encode("utf-8"))
+
+        elif path == "/api/account/sessions/revoke":
+            user_id = data.get("user_id")
+            if not user_id:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "user_id is required."}).encode("utf-8"))
+                return
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            cur_tok = data.get("current_token") or (auth_h[7:].strip() if auth_h.startswith("Bearer ") else None)
+            removed = auth_security_module.revoke_user_sessions(
+                db,
+                user_id,
+                current_token=cur_tok,
+                revoke_all=bool(data.get("revoke_all", False)),
+                target_session_id=data.get("session_id"),
+            )
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "revoked_count": removed}).encode("utf-8"))
+
+        elif path == "/api/account/preferences":
+            user_id = data.get("user_id")
+            if not user_id:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "user_id is required."}).encode("utf-8"))
+                return
+            user = next((u for u in db.get("users", []) if u.get("id") == user_id), None)
+            if not user:
+                self._set_headers(404)
+                self.wfile.write(json.dumps({"error": "User not found."}).encode("utf-8"))
+                return
+            updated_prefs = auth_security_module.update_user_preferences(
+                db,
+                user_id,
+                privacy_patch=data.get("privacy"),
+                notif_patch=data.get("notifications"),
+            )
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", **updated_prefs}).encode("utf-8"))
+
+        elif path == "/api/account/delete":
+            user_id = data.get("user_id")
+            user = next((u for u in db.get("users", []) if u.get("id") == user_id), None)
+            if not user:
+                self._set_headers(404)
+                self.wfile.write(json.dumps({"error": "User not found."}).encode("utf-8"))
+                return
+            couple_id = user.get("couple_id")
+            if couple_id:
+                couple = next((c for c in db.get("couples", []) if c.get("id") == couple_id), None)
+                if couple:
+                    couple["status"] = "Archived (Account Deleted)"
+                    couple["unlinked_at"] = now_iso
+                for uid_s, s in db.get("safety_sessions", {}).items():
+                    if s.get("couple_id") == couple_id:
+                        s["status"] = "stopped"
+                        s["consents"]["location"] = False
+                        db.get("safety_locations", {}).pop(uid_s, None)
+            auth_security_module.revoke_user_sessions(db, user_id, revoke_all=True)
+            auth_security_module.unregister_fcm_token(db, user_id)
+            db.get("user_preferences", {}).pop(user_id, None)
+            db["users"] = [u for u in db.get("users", []) if u.get("id") != user_id]
+            self.log_audit(db, user.get("email", user_id), "ACCOUNT_DELETED", user.get("email", user_id), "User permanently deleted account")
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "message": "Account permanently deleted."}).encode("utf-8"))
+
+        elif path == "/api/notifications/fcm-token":
+            user_id = data.get("user_id")
+            fcm_tok = data.get("fcm_token") or data.get("token")
+            if not user_id or not fcm_tok:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "user_id and fcm_token are required."}).encode("utf-8"))
+                return
+            auth_security_module.register_fcm_token(db, user_id, fcm_tok, platform=data.get("platform", "android"))
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
+
+        elif path == "/api/notifications/fcm-unregister":
+            user_id = data.get("user_id")
+            if user_id:
+                auth_security_module.unregister_fcm_token(db, user_id)
+                save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
 
         # ACCOUNT: DISCONNECT COUPLE SAFELY
         elif path == "/api/account/disconnect-couple":
