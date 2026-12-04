@@ -179,11 +179,11 @@ def _ensure_db_structure(db):
         db["couple_requests"] = []
     if "interactions" not in db:
         db["interactions"] = {
-            "Connect (Love Pulse)": 5840,
-            "Home Dashboard": 4920,
-            "Together (Activities)": 3180,
-            "Memories Vault": 2410,
-            "Profile & Settings": 890
+            "Connect (Love Pulse)": 0,
+            "Home Dashboard": 0,
+            "Together (Activities)": 0,
+            "Memories Vault": 0,
+            "Profile & Settings": 0
         }
     if "pulses" not in db:
         db["pulses"] = []
@@ -433,9 +433,9 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "interactions": db.get("interactions", {}),
                 "total_users": len(db.get("users", [])),
                 "total_couples": len(db.get("couples", [])),
-                "total_pulses": len(db.get("pulses", [])) + 1428,
-                "total_memories": len(db.get("memories", [])) + 3892,
-                "total_letters": len(db.get("letters", [])) + 148
+                "total_pulses": len(db.get("pulses", [])),
+                "total_memories": len(db.get("memories", [])),
+                "total_letters": len(db.get("letters", []))
             }).encode("utf-8"))
 
         elif path == "/api/pulses":
@@ -523,28 +523,71 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 self._set_headers(404)
                 self.wfile.write(json.dumps({"error": "User not found"}).encode("utf-8"))
                 return
-            
+
             couple_id = matching_user.get("couple_id")
             couple_data = None
+            partner_info = None
             if couple_id:
                 for c in db.get("couples", []):
-                    if c.get("id") == couple_id:
-                        couple_data = c
+                    if c.get("id") == couple_id and c.get("status") != "Disconnected" and c.get("p2_id"):
+                        couple_data = dict(c)
+                        rel_date_str = couple_data.get("relationship_start_date")
+                        if rel_date_str:
+                            try:
+                                start_dt = datetime.strptime(rel_date_str[:10], "%Y-%m-%d").date()
+                                today_dt = datetime.utcnow().date()
+                                couple_data["days"] = max(1, (today_dt - start_dt).days + 1)
+                            except Exception:
+                                couple_data["days"] = None
+                        else:
+                            couple_data["days"] = None
+                        partner_id = couple_data.get("p2_id") if couple_data.get("p1_id") == matching_user.get("id") else couple_data.get("p1_id")
+                        partner_user = next((u for u in db.get("users", []) if u.get("id") == partner_id and u.get("is_active", True)), None)
+                        if partner_user:
+                            p_priv = auth_security_module.get_user_preferences(db, partner_user["id"])["privacy"]
+                            p_online = False
+                            if p_priv.get("show_online_status", True):
+                                p_online = any(
+                                    s.get("user_id") == partner_user["id"] and s.get("is_active")
+                                    for s in db.get("user_sessions", {}).values()
+                                )
+                            p_last_seen = None
+                            if p_priv.get("show_last_seen", True):
+                                p_last_seen = partner_user.get("last_active")
+                            partner_info = {
+                                "id": partner_user["id"],
+                                "name": partner_user.get("name"),
+                                "avatar_url": partner_user.get("avatar_url"),
+                                "timezone": partner_user.get("timezone"),
+                                "timezone_offset_minutes": partner_user.get("timezone_offset_minutes"),
+                                "is_online": p_online,
+                                "show_online_status": p_priv.get("show_online_status", True),
+                                "last_active": p_last_seen,
+                            }
                         break
-            
+
             # Pending connection requests for this user
             user_code = matching_user.get("invite_code")
             pending_requests = [
                 r for r in db.get("couple_requests", [])
                 if r.get("target_code") == user_code and r.get("status") == "pending"
             ]
+            outgoing_requests = [
+                r for r in db.get("couple_requests", [])
+                if r.get("from_id") == matching_user.get("id") and r.get("status") == "pending"
+            ]
+
+            safe_user = dict(matching_user)
+            safe_user.pop("password_hash", None)
 
             self._set_headers(200)
             self.wfile.write(json.dumps({
                 "status": "success",
-                "user": matching_user,
+                "user": safe_user,
                 "couple": couple_data,
-                "pending_requests": pending_requests
+                "partner": partner_info,
+                "pending_requests": pending_requests,
+                "outgoing_requests": outgoing_requests
             }).encode("utf-8"))
 
         elif path == "/api/admin/audit":
@@ -627,21 +670,23 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             }).encode("utf-8"))
 
         elif path == "/api/streaks":
-            couple_id = query.get("couple_id", [""])[0]
+            couple_id = query.get("couple_id", [""])[0].strip()
+            if not couple_id:
+                self._set_headers(200)
+                self.wfile.write(json.dumps({"status": "success", "streak": None}).encode("utf-8"))
+                return
             streaks_db = db.get("streaks", {})
             couple_streak = streaks_db.get(couple_id)
             if not couple_streak:
                 couple_streak = {
                     "couple_id": couple_id,
-                    "current_streak": 5,
-                    "longest_streak": 12,
-                    "freeze_tokens": 2,
-                    "last_active": datetime.utcnow().strftime("%Y-%m-%d"),
-                    "milestone": "Special Heart Badge (7 Days)",
-                    "history": [datetime.utcnow().strftime("%Y-%m-%d")]
+                    "current_streak": 0,
+                    "longest_streak": 0,
+                    "freeze_tokens": 0,
+                    "last_active": None,
+                    "milestone": "Send your first message or pulse to start a streak!",
+                    "history": []
                 }
-                db.setdefault("streaks", {})[couple_id] = couple_streak
-                save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", "streak": couple_streak}).encode("utf-8"))
 
@@ -731,10 +776,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self._set_headers(200)
             self.wfile.write(json.dumps({
                 "status": "success",
-                "total_messages": len(chat_msgs) + 2480,
-                "media_messages": media_count + 620,
-                "active_conversations": len(db.get("couples", [])),
-                "delivery_success_rate": "99.8%"
+                "total_messages": len(chat_msgs),
+                "media_messages": media_count,
+                "active_conversations": len([c for c in db.get("couples", []) if c.get("status") != "Disconnected"]),
+                "delivery_success_rate": "100%" if chat_msgs else "—"
             }).encode("utf-8"))
 
         elif path.startswith("/api/safety/") or path.startswith("/api/admin/safety/"):
@@ -949,14 +994,24 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 0D. ADMIN FORGOT PASSWORD REQUEST
         elif path == "/api/admin/forgot-password":
-            email = (data.get("email") or "").strip().lower()
-            matching = next((a for a in db.get("admins", []) if a.get("email") == email), None)
+            identifier = (data.get("email") or data.get("admin_id") or "").strip().lower()
+            recovery_env = (os.environ.get("ADMIN_RECOVERY_EMAIL") or "").strip().lower()
+            matching = next(
+                (
+                    a for a in db.get("admins", [])
+                    if a.get("email", "").lower() == identifier
+                    or a.get("admin_id", "").lower() == identifier
+                    or (recovery_env and identifier == recovery_env and a.get("role") == "Superadmin")
+                ),
+                None,
+            )
             if matching:
+                target_email = recovery_env if (recovery_env and matching.get("role") == "Superadmin" and identifier == recovery_env) else matching.get("email", "").lower()
                 cfg = email_otp_module.get_otp_settings()
                 otp = gen_otp()
                 salt, digest = email_otp_module.hash_otp(otp)
                 expires_at = (datetime.utcnow() + timedelta(minutes=cfg["otp_expiry_minutes"])).isoformat() + "Z"
-                db.setdefault("otps", {})[f"admin_reset_{email}"] = {
+                db.setdefault("otps", {})[f"admin_reset_{identifier}"] = {
                     "otp_salt": salt,
                     "otp_hash": digest,
                     "expires_at": expires_at,
@@ -964,13 +1019,70 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     "last_sent_ts": time.time(),
                     "admin_id": matching["id"]
                 }
-                send_email_otp(db, email, otp, purpose="password_reset", recipient_name=matching["name"])
+                send_email_otp(db, target_email, otp, purpose="password_reset", recipient_name=matching["name"])
                 save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({
                 "status": "success",
-                "message": "If an administrator account exists for this email, a reset code has been dispatched."
+                "message": "If an administrator account exists for this identifier, a reset code has been dispatched."
             }).encode("utf-8"))
+            return
+
+        # 0E. ADMIN COMPLETE FORGOT PASSWORD (OTP + NEW PASSWORD)
+        elif path == "/api/admin/complete-forgot-password":
+            identifier = (data.get("email") or data.get("admin_id") or "").strip().lower()
+            otp_code = (data.get("otp") or "").strip()
+            new_password = data.get("new_password") or ""
+            if not identifier or not otp_code or not new_password:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Email/Admin ID, OTP code, and new password are required."}).encode("utf-8"))
+                return
+            is_valid_pw, pw_err = validate_password_complexity(new_password)
+            if not is_valid_pw:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": pw_err}).encode("utf-8"))
+                return
+            otp_key = f"admin_reset_{identifier}"
+            otp_entry = db.get("otps", {}).get(otp_key)
+            if not otp_entry:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Invalid or expired reset code."}).encode("utf-8"))
+                return
+            cfg = email_otp_module.get_otp_settings()
+            if otp_entry.get("attempts", 0) >= cfg["otp_max_attempts"]:
+                self._set_headers(429)
+                self.wfile.write(json.dumps({"error": "Too many failed attempts. Request a new reset code."}).encode("utf-8"))
+                return
+            try:
+                exp_dt = datetime.fromisoformat(otp_entry["expires_at"].replace("Z", ""))
+                if datetime.utcnow() > exp_dt:
+                    db["otps"].pop(otp_key, None)
+                    save_db(db)
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": "Reset code has expired. Please request a new one."}).encode("utf-8"))
+                    return
+            except Exception:
+                pass
+            if not email_otp_module.verify_otp_hash(otp_code, otp_entry["otp_salt"], otp_entry["otp_hash"]):
+                otp_entry["attempts"] = otp_entry.get("attempts", 0) + 1
+                save_db(db)
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Incorrect reset code."}).encode("utf-8"))
+                return
+            admin_acc = next((a for a in db.get("admins", []) if a.get("id") == otp_entry.get("admin_id")), None)
+            if not admin_acc:
+                self._set_headers(404)
+                self.wfile.write(json.dumps({"error": "Administrator account not found."}).encode("utf-8"))
+                return
+            admin_acc["password_hash"] = hash_pw(new_password)
+            db["otps"].pop(otp_key, None)
+            sessions = db.get("admin_sessions", {})
+            for tok in [t for t, s in sessions.items() if s.get("admin_id") == admin_acc.get("id")]:
+                sessions.pop(tok, None)
+            self.log_audit(db, admin_acc.get("email", identifier), "ADMIN_PASSWORD_RESET", admin_acc.get("email", identifier), "Admin password reset via OTP verification")
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "message": "Administrator password updated successfully. Please sign in."}).encode("utf-8"))
             return
 
         # 1. REGISTRATION WITH REAL EMAIL OTP VERIFICATION
@@ -1618,7 +1730,8 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "id": user_id,
                 "name": name,
                 "email": email,
-                "partner": partner,
+                "partner": None,
+                "couple_id": None,
                 "role": "Verified App User",
                 "is_verified": True,
                 "is_active": True,
@@ -1629,22 +1742,6 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "source": source
             }
             db["users"].insert(0, new_user)
-
-            couple_id = f"c{len(db['couples']) + 1}"
-            new_couple = {
-                "id": couple_id,
-                "name": f"{name} & {partner} 💞",
-                "p1": name,
-                "p2": partner,
-                "p1_id": user_id,
-                "p2_id": None,
-                "code": invite_code,
-                "days": 1,
-                "status": "Active 🟢",
-                "created_at": datetime.utcnow().isoformat() + "Z"
-            }
-            new_user["couple_id"] = couple_id
-            db["couples"].insert(0, new_couple)
             self.log_audit(db, "Admin", "CREATE_USER", email, f"Created user {name} with code {invite_code}")
             save_db(db)
 
@@ -1656,7 +1753,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "status": "success",
                 "message": f"User {name} successfully created and eligible for mobile login.",
                 "user": safe_u,
-                "couple": new_couple,
+                "couple": None,
                 "temporary_password": password
             }).encode("utf-8"))
 
@@ -1664,60 +1761,82 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
         elif path == "/api/couple/request":
             requester_id = data.get("user_id")
             requester_email = (data.get("email") or "").strip().lower()
-            target_code = (data.get("invite_code") or "").strip().upper()
+            raw_code = (data.get("invite_code") or "").strip()
+            if "soulsync://pair" in raw_code.lower() and "code=" in raw_code.lower():
+                try:
+                    raw_code = urllib.parse.parse_qs(urllib.parse.urlparse(raw_code).query).get("code", [""])[0]
+                except Exception:
+                    pass
+            target_code = raw_code.strip().upper()
 
-            requester = None
-            for u in db["users"]:
-                if (requester_id and u["id"] == requester_id) or (requester_email and u["email"] == requester_email):
-                    requester = u
-                    break
-
-            if not requester:
-                self._set_headers(404)
-                self.wfile.write(json.dumps({"error": "Requester user not found"}).encode("utf-8"))
-                return
-
-            # Check: Prevent connecting to self
-            if requester.get("invite_code") == target_code:
+            if not target_code:
                 self._set_headers(400)
-                self.wfile.write(json.dumps({"error": "You cannot connect with your own invitation code."}).encode("utf-8"))
+                self.wfile.write(json.dumps({"error": "Partner invitation code is required."}).encode("utf-8"))
                 return
 
-            # Find target partner by code
-            target_user = None
-            for u in db["users"]:
-                if u.get("invite_code") == target_code:
-                    target_user = u
-                    break
+            with DB_LOCK:
+                requester = None
+                for u in db["users"]:
+                    if (requester_id and u["id"] == requester_id) or (requester_email and u["email"] == requester_email):
+                        requester = u
+                        break
 
-            if not target_user:
-                self._set_headers(404)
-                self.wfile.write(json.dumps({"error": "Invalid or expired partner code. Please check with your partner."}).encode("utf-8"))
-                return
+                if not requester or not requester.get("is_active", True):
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "Requester account not found or inactive."}).encode("utf-8"))
+                    return
 
-            # Check: Prevent duplicate pending requests
-            existing_req = [
-                r for r in db["couple_requests"]
-                if r.get("from_id") == requester["id"] and r.get("target_id") == target_user["id"] and r.get("status") == "pending"
-            ]
-            if existing_req:
-                self._set_headers(400)
-                self.wfile.write(json.dumps({"error": "A connection request is already pending with this partner."}).encode("utf-8"))
-                return
+                if requester.get("couple_id"):
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": "You are already connected with a partner."}).encode("utf-8"))
+                    return
 
-            req_obj = {
-                "id": f"req_{len(db['couple_requests']) + 1}",
-                "from_id": requester["id"],
-                "from_name": requester["name"],
-                "from_email": requester["email"],
-                "target_id": target_user["id"],
-                "target_name": target_user["name"],
-                "target_code": target_code,
-                "status": "pending",
-                "created_at": datetime.utcnow().isoformat() + "Z"
-            }
-            db["couple_requests"].insert(0, req_obj)
-            save_db(db)
+                # Check: Prevent connecting to self
+                if requester.get("invite_code") == target_code:
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": "You cannot connect with your own invitation code."}).encode("utf-8"))
+                    return
+
+                # Find target partner by code
+                target_user = None
+                for u in db["users"]:
+                    if u.get("invite_code") == target_code and u.get("is_active", True):
+                        target_user = u
+                        break
+
+                if not target_user:
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "Invalid or expired partner code. Please check with your partner."}).encode("utf-8"))
+                    return
+
+                if target_user.get("couple_id"):
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": "This user is already connected with another partner."}).encode("utf-8"))
+                    return
+
+                # Check: Prevent duplicate pending requests
+                existing_req = [
+                    r for r in db["couple_requests"]
+                    if r.get("from_id") == requester["id"] and r.get("target_id") == target_user["id"] and r.get("status") == "pending"
+                ]
+                if existing_req:
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": "A connection request is already pending with this partner."}).encode("utf-8"))
+                    return
+
+                req_obj = {
+                    "id": f"req_{len(db['couple_requests']) + 1}_{int(time.time())}",
+                    "from_id": requester["id"],
+                    "from_name": requester["name"],
+                    "from_email": requester["email"],
+                    "target_id": target_user["id"],
+                    "target_name": target_user["name"],
+                    "target_code": target_code,
+                    "status": "pending",
+                    "created_at": datetime.utcnow().isoformat() + "Z"
+                }
+                db["couple_requests"].insert(0, req_obj)
+                save_db(db)
 
             self._set_headers(201)
             self.wfile.write(json.dumps({
@@ -1729,23 +1848,36 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
         # 11. PARTNER CONNECTION - ACCEPT
         elif path == "/api/couple/accept":
             request_id = data.get("request_id")
-            matching_req = [r for r in db["couple_requests"] if r.get("id") == request_id]
-            if not matching_req:
-                self._set_headers(404)
-                self.wfile.write(json.dumps({"error": "Connection request not found"}).encode("utf-8"))
-                return
+            with DB_LOCK:
+                matching_req = [r for r in db["couple_requests"] if r.get("id") == request_id]
+                if not matching_req:
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "Connection request not found"}).encode("utf-8"))
+                    return
 
-            req = matching_req[0]
-            req["status"] = "accepted"
+                req = matching_req[0]
+                if req.get("status") != "pending":
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": "This connection request has already been processed."}).encode("utf-8"))
+                    return
 
-            u1 = next((u for u in db["users"] if u["id"] == req["from_id"]), None)
-            u2 = next((u for u in db["users"] if u["id"] == req["target_id"]), None)
+                u1 = next((u for u in db["users"] if u["id"] == req["from_id"] and u.get("is_active", True)), None)
+                u2 = next((u for u in db["users"] if u["id"] == req["target_id"] and u.get("is_active", True)), None)
 
-            if u1 and u2:
-                # 2-Member Couple Rule: Bind into one active couple space
+                if not u1 or not u2:
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "One of the accounts is unavailable or deactivated."}).encode("utf-8"))
+                    return
+
+                if u1.get("couple_id") or u2.get("couple_id"):
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": "One of the users is already connected with a partner."}).encode("utf-8"))
+                    return
+
+                req["status"] = "accepted"
                 couple_id = f"c_{u1['id']}_{u2['id']}"
                 couple_name = f"{u1['name']} & {u2['name']} 💞"
-                
+
                 new_couple = {
                     "id": couple_id,
                     "name": couple_name,
@@ -1754,7 +1886,8 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     "p1_id": u1["id"],
                     "p2_id": u2["id"],
                     "code": u1.get("invite_code", gen_code()),
-                    "days": 1,
+                    "relationship_start_date": None,
+                    "days": None,
                     "status": "Active 🟢",
                     "created_at": datetime.utcnow().isoformat() + "Z"
                 }
@@ -1763,14 +1896,190 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 u1["partner"] = u2["name"]
                 u2["couple_id"] = couple_id
                 u2["partner"] = u1["name"]
+                save_db(db)
 
-            save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({
                 "status": "success",
-                "message": f"Connected! You and {u1['name'] if u1 else 'Partner'} are now paired in SoulSync.",
-                "couple": new_couple if u1 and u2 else None
+                "message": f"Connected! You and {u1['name']} are now paired in SoulSync.",
+                "couple": new_couple
             }).encode("utf-8"))
+
+        # 11B. PARTNER CONNECTION - QR DIRECT CONNECT (ATOMIC)
+        elif path == "/api/couple/qr-connect":
+            requester_id = data.get("user_id")
+            raw_qr = (data.get("qr_data") or data.get("invite_code") or "").strip()
+            target_code = ""
+            if raw_qr.lower().startswith("soulsync://pair"):
+                try:
+                    target_code = urllib.parse.parse_qs(urllib.parse.urlparse(raw_qr).query).get("code", [""])[0].strip().upper()
+                except Exception:
+                    target_code = ""
+            elif raw_qr.upper().startswith("SOUL-"):
+                target_code = raw_qr.upper()
+
+            if not requester_id or not target_code:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Invalid SoulSync QR code."}).encode("utf-8"))
+                return
+
+            with DB_LOCK:
+                requester = next((u for u in db["users"] if u.get("id") == requester_id), None)
+                if not requester or not requester.get("is_active", True):
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "Your account is unavailable or deactivated."}).encode("utf-8"))
+                    return
+                if requester.get("couple_id"):
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": "You are already connected with a partner."}).encode("utf-8"))
+                    return
+                if requester.get("invite_code") == target_code:
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": "You cannot scan your own QR code."}).encode("utf-8"))
+                    return
+
+                target_user = next((u for u in db["users"] if u.get("invite_code") == target_code), None)
+                if not target_user or not target_user.get("is_active", True):
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "This QR code is invalid, expired, or has been regenerated."}).encode("utf-8"))
+                    return
+                if target_user.get("couple_id"):
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": "This user is already connected with another partner."}).encode("utf-8"))
+                    return
+
+                couple_id = f"c_{target_user['id']}_{requester['id']}"
+                new_couple = {
+                    "id": couple_id,
+                    "name": f"{target_user['name']} & {requester['name']} 💞",
+                    "p1": target_user["name"],
+                    "p2": requester["name"],
+                    "p1_id": target_user["id"],
+                    "p2_id": requester["id"],
+                    "code": target_code,
+                    "relationship_start_date": None,
+                    "days": None,
+                    "status": "Active 🟢",
+                    "created_at": datetime.utcnow().isoformat() + "Z"
+                }
+                db["couples"].insert(0, new_couple)
+                requester["couple_id"] = couple_id
+                requester["partner"] = target_user["name"]
+                target_user["couple_id"] = couple_id
+                target_user["partner"] = requester["name"]
+                # Rotate target invite code so scanned QR cannot be reused
+                target_user["invite_code"] = gen_code()
+                # Cancel any stale pending requests for either user
+                for r in db.get("couple_requests", []):
+                    if r.get("status") == "pending" and (
+                        r.get("from_id") in (requester["id"], target_user["id"]) or
+                        r.get("target_id") in (requester["id"], target_user["id"])
+                    ):
+                        r["status"] = "cancelled"
+                save_db(db)
+
+            self._set_headers(200)
+            self.wfile.write(json.dumps({
+                "status": "success",
+                "message": f"Connected with {target_user['name']}! 🎉",
+                "couple": new_couple,
+                "partner_name": target_user["name"]
+            }).encode("utf-8"))
+
+        # 11C. REGENERATE INVITE CODE / QR CODE (INVALIDATES OLD QR)
+        elif path == "/api/couple/invite-refresh":
+            user_id = data.get("user_id")
+            with DB_LOCK:
+                user = next((u for u in db["users"] if u.get("id") == user_id and u.get("is_active", True)), None)
+                if not user:
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "User not found."}).encode("utf-8"))
+                    return
+                old_code = user.get("invite_code")
+                new_code = gen_code()
+                while any(u.get("invite_code") == new_code for u in db["users"]):
+                    new_code = gen_code()
+                user["invite_code"] = new_code
+                for r in db.get("couple_requests", []):
+                    if r.get("target_code") == old_code and r.get("status") == "pending":
+                        r["status"] = "expired"
+                save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({
+                "status": "success",
+                "invite_code": new_code,
+                "qr_payload": f"soulsync://pair?code={new_code}",
+                "message": "New invitation & QR code generated. Previous code is now invalid."
+            }).encode("utf-8"))
+
+        # 11D. SET / UPDATE RELATIONSHIP START DATE
+        elif path == "/api/couple/relationship-date":
+            user_id = data.get("user_id")
+            date_str = (data.get("relationship_start_date") or "").strip()[:10]
+            if not user_id or not date_str:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Valid user_id and relationship_start_date (YYYY-MM-DD) are required."}).encode("utf-8"))
+                return
+            try:
+                start_dt = datetime.strptime(date_str, "%Y-%m-%d").date()
+            except ValueError:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Invalid date format. Use YYYY-MM-DD."}).encode("utf-8"))
+                return
+            today_dt = datetime.utcnow().date()
+            if start_dt > today_dt:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Relationship start date cannot be in the future."}).encode("utf-8"))
+                return
+            if start_dt.year < 1900:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Please enter a valid relationship start date."}).encode("utf-8"))
+                return
+
+            with DB_LOCK:
+                user = next((u for u in db["users"] if u.get("id") == user_id), None)
+                if not user or not user.get("couple_id"):
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": "Connect with your partner before setting a relationship date."}).encode("utf-8"))
+                    return
+                couple = next((c for c in db.get("couples", []) if c.get("id") == user["couple_id"] and c.get("status") != "Disconnected"), None)
+                if not couple:
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "Active couple space not found."}).encode("utf-8"))
+                    return
+                days = max(1, (today_dt - start_dt).days + 1)
+                couple["relationship_start_date"] = date_str
+                couple["days"] = days
+                save_db(db)
+
+            self._set_headers(200)
+            self.wfile.write(json.dumps({
+                "status": "success",
+                "relationship_start_date": date_str,
+                "days": days,
+                "couple": couple
+            }).encode("utf-8"))
+
+        # 11E. DISCONNECT / UNPAIR COUPLE
+        elif path == "/api/couple/disconnect":
+            user_id = data.get("user_id")
+            with DB_LOCK:
+                user = next((u for u in db["users"] if u.get("id") == user_id), None)
+                if not user or not user.get("couple_id"):
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": "No active partner connection to disconnect."}).encode("utf-8"))
+                    return
+                cid = user["couple_id"]
+                couple = next((c for c in db.get("couples", []) if c.get("id") == cid), None)
+                if couple:
+                    couple["status"] = "Disconnected"
+                for u in db["users"]:
+                    if u.get("couple_id") == cid:
+                        u["couple_id"] = None
+                        u["partner"] = None
+                save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "message": "Partner disconnected."}).encode("utf-8"))
 
         # 12. PARTNER CONNECTION - REJECT
         elif path == "/api/couple/reject":
@@ -1822,7 +2131,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             caption = data.get("caption", "")
             date_str = data.get("date") or datetime.utcnow().strftime("%b %d, %Y")
             tag = data.get("tag", "Date")
-            image_url = data.get("image_url") or "https://images.unsplash.com/photo-1518199266791-5375a83190b7"
+            image_url = data.get("image_url") or None
 
             memory_obj = {
                 "id": f"mem_{len(db.get('memories', [])) + 1}",
@@ -2012,17 +2321,19 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             if couple_id:
                 s_dict = db.setdefault("streaks", {}).setdefault(couple_id, {
                     "couple_id": couple_id,
-                    "current_streak": 5,
-                    "longest_streak": 12,
-                    "freeze_tokens": 2,
+                    "current_streak": 0,
+                    "longest_streak": 0,
+                    "freeze_tokens": 0,
                     "last_active": datetime.utcnow().strftime("%Y-%m-%d"),
-                    "milestone": "Special Heart Badge (7 Days)",
+                    "milestone": "Day 1 Spark ✨",
                     "history": []
                 })
                 today_str = datetime.utcnow().strftime("%Y-%m-%d")
                 if today_str not in s_dict["history"]:
                     s_dict["history"].append(today_str)
-                    s_dict["current_streak"] += 1
+                    s_dict["current_streak"] = s_dict.get("current_streak", 0) + 1
+                    if s_dict["current_streak"] > s_dict.get("longest_streak", 0):
+                        s_dict["longest_streak"] = s_dict["current_streak"]
             
             save_db(db)
             self._set_headers(201)
@@ -2167,16 +2478,22 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             }
             db.setdefault("gifts", []).insert(0, new_gift)
             
-            # Also notify partner
-            db.setdefault("notifications", []).insert(0, {
-                "id": f"notif_{len(db.get('notifications', [])) + 1}",
-                "user_id": data.get("recipient_id") or "partner",
-                "title": f"New Gift from {sender_name}! {emoji}",
-                "body": f'"{message}"',
-                "type": "gift",
-                "is_read": False,
-                "created_at": "Just now"
-            })
+            # Also notify partner if valid recipient exists
+            recipient_id = data.get("recipient_id")
+            if not recipient_id and couple_id:
+                c_obj = next((c for c in db.get("couples", []) if c.get("id") == couple_id), None)
+                if c_obj:
+                    recipient_id = c_obj.get("p2_id") if c_obj.get("p1_id") == sender_id else c_obj.get("p1_id")
+            if recipient_id:
+                db.setdefault("notifications", []).insert(0, {
+                    "id": f"notif_{len(db.get('notifications', [])) + 1}",
+                    "user_id": recipient_id,
+                    "title": f"New Gift from {sender_name}! {emoji}",
+                    "body": f'"{message}"',
+                    "type": "gift",
+                    "is_read": False,
+                    "created_at": datetime.utcnow().isoformat() + "Z"
+                })
             save_db(db)
             self._set_headers(201)
             self.wfile.write(json.dumps({"status": "success", "gift": new_gift}).encode("utf-8"))
@@ -2197,6 +2514,8 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 user["bio"] = data["bio"]
             if "timezone" in data:
                 user["timezone"] = data["timezone"]
+            if "timezone_offset_minutes" in data:
+                user["timezone_offset_minutes"] = data["timezone_offset_minutes"]
             if "anniversary_date" in data:
                 user["anniversary_date"] = data["anniversary_date"]
             if "partner_nickname" in data:
@@ -2229,6 +2548,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     u["social_account"] = accounts[0]["account"] if accounts else ""
                 self.log_audit(db, u.get("email", uid), "SOCIAL_UNLINK", provider, f"Disconnected {provider}")
             else:
+                if provider != "google":
+                    self._set_headers(501)
+                    self.wfile.write(json.dumps({"error": "Only Google Sign-In is supported on Android."}).encode("utf-8"))
+                    return
                 if not provider or not account:
                     self._set_headers(400)
                     self.wfile.write(json.dumps({"error": "Social provider and account handle/email are required."}).encode("utf-8"))
