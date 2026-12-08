@@ -230,7 +230,7 @@ class QrScannerScreen extends ConsumerStatefulWidget {
 
 class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
   final MobileScannerController _controller = MobileScannerController(
-    autoStart: false,
+    autoStart: true,
     detectionSpeed: DetectionSpeed.normal,
   );
   bool _hasPermission = false;
@@ -264,9 +264,12 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
       }
     });
     if (status.isGranted) {
-      try {
-        await _controller.start();
-      } catch (_) {}
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted || !_hasPermission) return;
+        try {
+          await _controller.start();
+        } catch (_) {}
+      });
     }
   }
 

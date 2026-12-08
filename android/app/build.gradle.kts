@@ -55,6 +55,10 @@ android {
             // Uses dedicated release keystore when android/key.properties is present;
             // preserves existing QA debug keystore fallback until Play Store SHA-1 migration.
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 
