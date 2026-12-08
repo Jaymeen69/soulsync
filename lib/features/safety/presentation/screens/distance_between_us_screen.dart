@@ -1011,7 +1011,7 @@ class _DistanceBetweenUsScreenState
                     onPressed: () async {
                       await _repo.clearHistory(user.id, st.coupleId);
                       if (ctx.mounted) Navigator.pop(ctx);
-                      if (mounted) {
+                      if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                               content: Text('Location history permanently deleted.')),

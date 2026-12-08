@@ -222,7 +222,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         final res = await ref.read(authRepositoryProvider).connectPartner(code);
                         if (ctx.mounted) Navigator.pop(ctx);
                         if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
+                          ScaffoldMessenger.of(this.context).showSnackBar(
                             SnackBar(content: Text('✨ ${res["message"] ?? "Connection request sent!"}')),
                           );
                           await _fetchHomeData(showLoading: false);
@@ -446,6 +446,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         'message': 'Sent $giftName to you with all my love $emoji',
       }),
     );
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('✨ Sent $giftName to ${user.partnerName ?? "partner"}!')));
   }
 
@@ -763,7 +764,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                       context,
                                       MaterialPageRoute(builder: (_) => const QrScannerScreen()),
                                     );
-                                    if (res != null && mounted) {
+                                    if (res != null && context.mounted) {
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(content: Text(res['message'] as String? ?? 'Connected with partner!')),
                                       );
@@ -1195,7 +1196,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     context,
                                     MaterialPageRoute(builder: (_) => const QrScannerScreen()),
                                   );
-                                  if (res != null && mounted) {
+                                  if (res != null && context.mounted) {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(content: Text(res['message'] as String? ?? 'Connected with partner!')),
                                     );

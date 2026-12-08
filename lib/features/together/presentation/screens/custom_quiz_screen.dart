@@ -835,7 +835,7 @@ class _QuizTakeScreenState extends State<_QuizTakeScreen> {
           TextButton(
             onPressed: () async {
               await _saveProgress();
-              if (mounted) {
+              if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Progress saved.')));
               }
             },

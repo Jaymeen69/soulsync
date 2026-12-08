@@ -1071,7 +1071,7 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
                   emoji: emoji,
                 );
                 await _refreshSecondaryData(coupleId, user.id);
-                if (mounted) {
+                if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                         content:
@@ -1372,7 +1372,7 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
               icon: Icon(Icons.sync_rounded, color: context.ssPrimary),
               onPressed: () async {
                 await _fetchAndResyncRoom(forceResync: true);
-                if (mounted) {
+                if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
                       content: Text('✨ Synced with server timestamp!'),
@@ -2249,7 +2249,7 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
                                                 emoji: e,
                                               );
                                             } catch (err) {
-                                              if (mounted) {
+                                              if (context.mounted) {
                                                 ScaffoldMessenger.of(context)
                                                     .showSnackBar(
                                                   SnackBar(

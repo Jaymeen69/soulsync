@@ -118,6 +118,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       body: jsonEncode({'user_id': user.id, 'avatar_url': url}),
                     );
                     ref.read(authRepositoryProvider).updateProfile(avatarUrl: url);
+                    if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✨ Profile picture updated!')));
                   },
                   child: CircleAvatar(
@@ -592,13 +593,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                               'quiet_hours_enabled': _notifQuietHours,
                             });
                         if (ctx.mounted) Navigator.pop(ctx);
-                        if (mounted) {
+                        if (context.mounted) {
                           setState(() {});
                           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Notification preferences saved to your account!')));
                         }
                       } catch (e) {
                         setDlgState(() => isSaving = false);
-                        if (mounted) {
+                        if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))));
                         }
                       }
@@ -650,13 +651,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                               'hide_notification_preview': _hideNotifPreview,
                             });
                         if (ctx.mounted) Navigator.pop(ctx);
-                        if (mounted) {
+                        if (context.mounted) {
                           setState(() {});
                           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Privacy settings saved and enforced!')));
                         }
                       } catch (e) {
                         setDlgState(() => isSaving = false);
-                        if (mounted) {
+                        if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))));
                         }
                       }
@@ -743,13 +744,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         try {
                           final cnt = await ref.read(authRepositoryProvider).revokeOtherSessions();
                           if (ctx.mounted) Navigator.pop(ctx);
-                          if (mounted) {
+                          if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text('Signed out $cnt other active session(s).')),
                             );
                           }
                         } catch (e) {
-                          if (mounted) {
+                          if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))),
                             );
@@ -808,7 +809,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               TextButton(
                 onPressed: () async {
                   await Clipboard.setData(ClipboardData(text: exportJson!));
-                  if (mounted) {
+                  if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Export JSON copied to clipboard!')));
                   }
                 },
@@ -882,6 +883,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 body: jsonEncode({'user_id': user.id, 'couple_id': user.coupleId}),
               );
               ref.read(authRepositoryProvider).updateProfile(coupleId: null, partnerName: null);
+              if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Couple space unlinked. Shared memories securely preserved.')));
             },
             child: const Text('Disconnect'),

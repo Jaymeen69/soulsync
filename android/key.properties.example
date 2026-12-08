@@ -1,0 +1,6 @@
+# Copy to android/key.properties (excluded from Git via .gitignore) for Play Store signing.
+# Do NOT commit real keystores, passwords, or key aliases.
+storePassword=YOUR_STORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+keyAlias=soulsync_upload
+storeFile=../soulsync-upload-keystore.jks
