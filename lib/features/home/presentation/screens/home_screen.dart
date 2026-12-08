@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -5,11 +6,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/services/app_config_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../widgets/partner_connected_animation.dart';
 import '../widgets/qr_connection_widgets.dart';
 import '../../../together/presentation/screens/relationship_hub_screen.dart';
 
@@ -29,16 +32,74 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   List<Map<String, dynamic>> _notifications = [];
   String? _apiError;
   bool _isFetching = false;
+  Timer? _pairingPollTimer;
+  bool _showingPairAnim = false;
 
   @override
   void initState() {
     super.initState();
-    Future.microtask(() {
+    Future.microtask(() async {
+      if (!mounted) return;
+      final cur = ref.read(currentUserProvider);
+      if (cur != null && cur.isConnectedToPartner && (cur.coupleId ?? '').isNotEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('soulsync_celebrated_couple_${cur.id}', cur.coupleId!);
+      }
       if (!mounted) return;
       AppConfigService.instance.sync();
       _fetchHomeData();
       ref.read(authProvider.notifier).syncDeviceTimezone();
+      _syncPairingPollTimer();
     });
+  }
+
+  @override
+  void dispose() {
+    _pairingPollTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncPairingPollTimer() {
+    final user = ref.read(currentUserProvider);
+    if (user != null && !user.isConnectedToPartner) {
+      _pairingPollTimer ??= Timer.periodic(const Duration(seconds: 5), (_) {
+        if (mounted) _fetchHomeData(showLoading: false);
+      });
+    } else {
+      _pairingPollTimer?.cancel();
+      _pairingPollTimer = null;
+    }
+  }
+
+  Future<void> _maybeCelebrateNewPairing(
+    SoulSyncUser? prevUser,
+    SoulSyncUser? nextUser, {
+    String? partnerAvatarUrl,
+  }) async {
+    if (!mounted || _showingPairAnim) return;
+    if (prevUser == null || nextUser == null) return;
+    if (prevUser.isConnectedToPartner || !nextUser.isConnectedToPartner) return;
+    final cid = nextUser.coupleId ?? '';
+    if (cid.isEmpty) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'soulsync_celebrated_couple_${nextUser.id}';
+    if (prefs.getString(key) == cid) return;
+    await prefs.setString(key, cid);
+    if (!mounted) return;
+
+    _showingPairAnim = true;
+    try {
+      await PartnerConnectedAnimationDialog.show(
+        context,
+        userName: nextUser.displayName,
+        userAvatarUrl: nextUser.avatarUrl,
+        partnerName: nextUser.partnerName ?? 'Your Partner',
+        partnerAvatarUrl: partnerAvatarUrl,
+      );
+    } finally {
+      _showingPairAnim = false;
+    }
   }
 
   Future<void> _fetchHomeData({bool showLoading = true}) async {
@@ -74,6 +135,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ).timeout(const Duration(seconds: 25));
 
       Map<String, dynamic>? couplePayload;
+      final prevUser = ref.read(currentUserProvider);
       if (coupleRes.statusCode == 200) {
         couplePayload = jsonDecode(coupleRes.body) as Map<String, dynamic>;
         await ref.read(authProvider.notifier).syncFromCoupleStatus(couplePayload);
@@ -83,12 +145,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
 
       final updatedUser = ref.read(currentUserProvider);
+      _syncPairingPollTimer();
+      final pAvatar = (couplePayload?['partner'] as Map<String, dynamic>?)?['avatar_url'] as String?;
+      await _maybeCelebrateNewPairing(prevUser, updatedUser, partnerAvatarUrl: pAvatar);
       final activeCoupleId = (couplePayload?['couple'] as Map<String, dynamic>?)?['id'] as String? ?? updatedUser?.coupleId;
 
       if (activeCoupleId != null && activeCoupleId.isNotEmpty) {
         // Streaks (only when connected)
         final streakRes = await http.get(
           Uri.parse('${AuthNotifier.apiBaseUrl}/api/streaks?couple_id=${Uri.encodeComponent(activeCoupleId)}'),
+          headers: AuthNotifier.authHeaders(),
         ).timeout(const Duration(seconds: 25));
         if (streakRes.statusCode == 200) {
           final sData = jsonDecode(streakRes.body) as Map<String, dynamic>;
@@ -98,6 +164,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         // Memories (only when connected)
         final memRes = await http.get(
           Uri.parse('${AuthNotifier.apiBaseUrl}/api/memories?couple_id=${Uri.encodeComponent(activeCoupleId)}'),
+          headers: AuthNotifier.authHeaders(),
         ).timeout(const Duration(seconds: 25));
         if (memRes.statusCode == 200) {
           final data = jsonDecode(memRes.body) as Map<String, dynamic>;
@@ -219,9 +286,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         dialogError = null;
                       });
                       try {
+                        final prevUser = ref.read(currentUserProvider);
                         final res = await ref.read(authRepositoryProvider).connectPartner(code);
+                        final nextUser = ref.read(currentUserProvider);
                         if (ctx.mounted) Navigator.pop(ctx);
                         if (mounted) {
+                          await _maybeCelebrateNewPairing(prevUser, nextUser);
+                          if (!mounted) return;
                           ScaffoldMessenger.of(this.context).showSnackBar(
                             SnackBar(content: Text('✨ ${res["message"] ?? "Connection request sent!"}')),
                           );
@@ -760,11 +831,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     side: const BorderSide(color: Colors.white70),
                                   ),
                                   onPressed: () async {
+                                    final prevUser = ref.read(currentUserProvider);
                                     final res = await Navigator.push<Map<String, dynamic>>(
                                       context,
                                       MaterialPageRoute(builder: (_) => const QrScannerScreen()),
                                     );
+                                    final nextUser = ref.read(currentUserProvider);
                                     if (res != null && context.mounted) {
+                                      await _maybeCelebrateNewPairing(prevUser, nextUser);
+                                      if (!context.mounted) return;
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(content: Text(res['message'] as String? ?? 'Connected with partner!')),
                                       );
@@ -1192,11 +1267,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             Expanded(
                               child: ElevatedButton.icon(
                                 onPressed: () async {
+                                  final prevUser = ref.read(currentUserProvider);
                                   final res = await Navigator.push<Map<String, dynamic>>(
                                     context,
                                     MaterialPageRoute(builder: (_) => const QrScannerScreen()),
                                   );
+                                  final nextUser = ref.read(currentUserProvider);
                                   if (res != null && context.mounted) {
+                                    await _maybeCelebrateNewPairing(prevUser, nextUser);
+                                    if (!context.mounted) return;
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(content: Text(res['message'] as String? ?? 'Connected with partner!')),
                                     );

@@ -18,6 +18,7 @@ import '../../../../core/constants/app_typography.dart';
 import '../../../../core/services/app_config_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/models/chat_message.dart';
+import '../widgets/love_effects_overlay.dart';
 import 'call_screen.dart';
 
 class ChatScreen extends ConsumerStatefulWidget {
@@ -40,7 +41,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _isLoading = false;
   bool _isLoadingMore = false;
   bool _hasMore = false;
-  bool _isSending = false;
   bool _isSearching = false;
   String _searchQuery = '';
   ChatMessage? _replyingTo;
@@ -49,6 +49,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _partnerOnline = false;
   String _partnerLastSeen = '';
   int _unreadCount = 0;
+  bool _isPollingChat = false;
+  LoveEffectSpec? _activeEffect;
+  String? _activeEffectText;
   Timer? _pollingTimer;
   Timer? _typingDebounce;
 
@@ -130,10 +133,44 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   void _startPolling() {
-    _pollingTimer = Timer.periodic(const Duration(milliseconds: 2800), (_) {
+    _pollingTimer = Timer.periodic(const Duration(milliseconds: 1800), (_) {
       _fetchMessages(isBackground: true);
       _pollActiveCall();
     });
+  }
+
+  bool _isNearBottom() {
+    if (!_scrollCtrl.hasClients) return true;
+    final pos = _scrollCtrl.position;
+    return (pos.maxScrollExtent - pos.pixels) < 140;
+  }
+
+  void _playLoveEffect(LoveEffectSpec spec, {String? text}) {
+    if (!mounted) return;
+    setState(() {
+      _activeEffect = spec;
+      _activeEffectText = text;
+    });
+  }
+
+  Future<void> _checkIncomingLoveEffects(String userId, List<ChatMessage> msgs) async {
+    final withEffects = msgs
+        .where((m) => m.senderId != userId && (m.effectId ?? '').isNotEmpty)
+        .toList();
+    if (withEffects.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'soulsync_played_effects_$userId';
+    final played = prefs.getStringList(key) ?? <String>[];
+    final unseen = withEffects.where((m) => !played.contains(m.id)).toList();
+    if (unseen.isEmpty) return;
+    final target = unseen.last;
+    played.addAll(unseen.map((m) => m.id));
+    final trimmed = played.length > 200 ? played.sublist(played.length - 200) : played;
+    await prefs.setStringList(key, trimmed);
+    final spec = findLoveEffect(target.effectId);
+    if (spec != null) {
+      _playLoveEffect(spec, text: target.content);
+    }
   }
 
   Future<void> _loadCachedMessages() async {
@@ -166,15 +203,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   Future<void> _fetchMessages({bool isBackground = false}) async {
+    if (_isPollingChat) return;
     final user = ref.read(currentUserProvider);
     if (user == null || !user.isConnectedToPartner) {
       if (mounted) setState(() => _isLoading = false);
       return;
     }
+    _isPollingChat = true;
     final coupleId = user.coupleId!;
     if (!isBackground && _messages.isEmpty) setState(() => _isLoading = true);
 
     try {
+      final wasNearBottom = _isNearBottom();
       final qParam = _searchQuery.isNotEmpty
           ? '&query=${Uri.encodeComponent(_searchQuery)}'
           : '';
@@ -193,19 +233,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         final serverMsgs = rawList
             .map((m) => ChatMessage.fromJson(m as Map<String, dynamic>))
             .toList();
-        final failedLocal = _messages.where((m) => m.isFailed).toList();
-        final merged = [...serverMsgs, ...failedLocal];
+        final serverClientIds = serverMsgs
+            .map((m) => m.clientMsgId)
+            .whereType<String>()
+            .toSet();
+        final pendingOrFailed = _messages
+            .where((m) =>
+                (m.isSending || m.isFailed) &&
+                (m.clientMsgId == null || !serverClientIds.contains(m.clientMsgId)))
+            .toList();
+        final merged = [...serverMsgs, ...pendingOrFailed];
 
         if (mounted) {
-          final hadNew = serverMsgs.length > _messages.where((m) => !m.isFailed).length;
+          final hadNew = serverMsgs.length >
+              _messages.where((m) => !m.isFailed && !m.isSending).length;
           setState(() {
             _messages = merged;
             _hasMore = data['has_more'] == true;
             _unreadCount = (data['unread_count'] as num?)?.toInt() ?? 0;
           });
-          if (!isBackground || hadNew) {
+          if (!isBackground || (hadNew && wasNearBottom)) {
             _scrollToBottom();
+          }
+          if (!isBackground || hadNew) {
             _markRead(coupleId);
+            await _checkIncomingLoveEffects(user.id, serverMsgs);
           }
           if (_searchQuery.isEmpty) {
             await _saveCachedMessages(coupleId, serverMsgs);
@@ -233,6 +285,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       }
     } catch (_) {
     } finally {
+      _isPollingChat = false;
       if (!isBackground && mounted) setState(() => _isLoading = false);
     }
   }
@@ -341,6 +394,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     String? overrideContent,
     String mediaType = 'text',
     String? mediaUrl,
+    String? effectId,
     String? voiceDuration,
     ChatMessage? retryTarget,
   }) async {
@@ -354,7 +408,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
 
     final text = (overrideContent ?? _msgCtrl.text).trim();
-    if (text.isEmpty && mediaUrl == null) return;
+    if (text.isEmpty && mediaUrl == null && (effectId ?? '').isEmpty) return;
 
     if (retryTarget == null && overrideContent == null) _msgCtrl.clear();
     HapticFeedback.lightImpact();
@@ -370,6 +424,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           content: text,
           mediaType: mediaType,
           mediaUrl: mediaUrl,
+          effectId: effectId,
           voiceDuration: voiceDuration,
           replyToId: _replyingTo?.id,
           replyPreview: _replyingTo != null
@@ -381,7 +436,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         );
 
     setState(() {
-      _isSending = true;
       if (retryTarget != null) {
         final idx = _messages.indexWhere((m) => m.id == retryTarget.id);
         if (idx != -1) _messages[idx] = optimistic;
@@ -404,6 +458,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               'content': optimistic.content,
               'media_type': optimistic.mediaType,
               'media_url': optimistic.mediaUrl,
+              'effect_id': optimistic.effectId,
               'voice_duration': optimistic.voiceDuration,
               'reply_to_id': optimistic.replyToId,
               'reply_preview': optimistic.replyPreview,
@@ -425,8 +480,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       }
     } catch (_) {
       _markLocalFailed(optimistic.id);
-    } finally {
-      if (mounted) setState(() => _isSending = false);
     }
   }
 
@@ -851,12 +904,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   },
                 ),
                 _AttachmentAction(
-                  icon: Icons.card_giftcard_rounded,
-                  label: 'Gift Shop',
-                  color: const Color(0xFFFF9800),
+                  icon: Icons.auto_awesome_rounded,
+                  label: 'Love Effects',
+                  color: AppColors.primaryLight,
                   onTap: () {
                     Navigator.pop(ctx);
-                    _showGiftShopSheet();
+                    _showLoveEffectsSheet();
                   },
                 ),
               ],
@@ -867,62 +920,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
   }
 
-  void _showGiftShopSheet() {
+  void _showLoveEffectsSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: context.ssSurface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Send a Digital Gift',
-              style: AppTypography.headlineSmall.copyWith(color: ctx.ssTextPrimary),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                _GiftChip(emoji: '🌹', name: 'Rose', onTap: () => _submitGift(ctx, '🌹', 'Digital Red Rose')),
-                _GiftChip(emoji: '🧸', name: 'Teddy', onTap: () => _submitGift(ctx, '🧸', 'Cuddle Teddy')),
-                _GiftChip(emoji: '💛', name: 'Locket', onTap: () => _submitGift(ctx, '💛', 'Heart Locket')),
-                _GiftChip(emoji: '🎁', name: 'Surprise', onTap: () => _submitGift(ctx, '🎁', 'Starlight Box')),
-                _GiftChip(emoji: '💍', name: 'Ring', onTap: () => _submitGift(ctx, '💍', 'Eternal Ring')),
-              ],
-            ),
-          ],
-        ),
+      builder: (_) => LoveEffectsPickerSheet(
+        onSend: (spec, note) {
+          _playLoveEffect(spec, text: note);
+          _sendMessage(
+            overrideContent: note.isNotEmpty ? note : spec.name,
+            mediaType: 'love_effect',
+            effectId: spec.id,
+          );
+        },
       ),
     );
-  }
-
-  Future<void> _submitGift(BuildContext ctx, String emoji, String giftName) async {
-    Navigator.pop(ctx);
-    final user = ref.read(currentUserProvider);
-    if (user == null || !user.isConnectedToPartner) return;
-    try {
-      await http.post(
-        Uri.parse('${AuthNotifier.apiBaseUrl}/api/gifts/send'),
-        headers: AuthNotifier.authHeaders(),
-        body: jsonEncode({
-          'couple_id': user.coupleId,
-          'sender_id': user.id,
-          'sender_name': user.displayName,
-          'gift_name': giftName,
-          'emoji': emoji,
-          'message': 'Sent you a $giftName $emoji',
-        }),
-      );
-      await _sendMessage(
-        overrideContent: 'Sent you a $giftName $emoji',
-        mediaType: 'gift',
-      );
-    } catch (_) {}
   }
 
   Future<void> _toggleReaction(ChatMessage msg, String emoji) async {
@@ -1290,95 +1306,120 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ),
 
           Expanded(
-            child: _isLoading
-                ? Center(child: CircularProgressIndicator(color: context.ssPrimary))
-                : RefreshIndicator(
-                    onRefresh: () => _fetchMessages(isBackground: false),
-                    child: _messages.isEmpty
-                        ? ListView(
-                            children: [
-                              const SizedBox(height: 120),
-                              Center(
-                                child: Column(
-                                  children: [
-                                    Icon(Icons.favorite_border_rounded, size: 48, color: context.ssPrimary),
-                                    const SizedBox(height: 12),
-                                    Text(
-                                      _searchQuery.isNotEmpty
-                                          ? 'No messages match "$_searchQuery"'
-                                          : 'Your private conversation starts here',
-                                      style: AppTypography.bodyMedium.copyWith(color: context.ssTextSecondary),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          )
-                        : ListView.builder(
-                            controller: _scrollCtrl,
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                            itemCount: _messages.length + (_hasMore ? 1 : 0),
-                            itemBuilder: (context, index) {
-                              if (_hasMore && index == 0) {
-                                return Center(
-                                  child: TextButton(
-                                    onPressed: _isLoadingMore ? null : _loadOlderMessages,
-                                    child: Text(
-                                      _isLoadingMore ? 'Loading...' : 'Load earlier messages',
-                                    ),
-                                  ),
-                                );
-                              }
-                              final msgIdx = _hasMore ? index - 1 : index;
-                              final msg = _messages[msgIdx];
-                              final isMe = msg.senderId == user?.id;
-                              final prev = msgIdx > 0 ? _messages[msgIdx - 1] : null;
-                              final showDateSep = prev == null ||
-                                  _dateLabel(prev.createdAt) != _dateLabel(msg.createdAt);
-
-                              return Column(
+            child: Stack(
+              children: [
+                _isLoading
+                    ? Center(child: CircularProgressIndicator(color: context.ssPrimary))
+                    : RefreshIndicator(
+                        onRefresh: () => _fetchMessages(isBackground: false),
+                        child: _messages.isEmpty
+                            ? ListView(
                                 children: [
-                                  if (showDateSep)
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 10),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: context.ssSurfaceHigh,
-                                          borderRadius: BorderRadius.circular(999),
+                                  const SizedBox(height: 120),
+                                  Center(
+                                    child: Column(
+                                      children: [
+                                        Icon(Icons.favorite_border_rounded, size: 48, color: context.ssPrimary),
+                                        const SizedBox(height: 12),
+                                        Text(
+                                          _searchQuery.isNotEmpty
+                                              ? 'No messages match "$_searchQuery"'
+                                              : 'Your private conversation starts here',
+                                          style: AppTypography.bodyMedium.copyWith(color: context.ssTextSecondary),
                                         ),
-                                        child: Text(
-                                          _dateLabel(msg.createdAt),
-                                          style: AppTypography.caption.copyWith(color: context.ssTextSecondary),
-                                        ),
-                                      ),
+                                      ],
                                     ),
-                                  _MessageBubble(
-                                    message: msg,
-                                    isMe: isMe,
-                                    resolvedMediaUrl: msg.resolvedMediaUrl(AuthNotifier.apiBaseUrl, token),
-                                    isPlayingVoice: _playingMsgId == msg.id && _isAudioPlaying,
-                                    audioProgress: _playingMsgId == msg.id && _audioDur.inMilliseconds > 0
-                                        ? (_audioPos.inMilliseconds / _audioDur.inMilliseconds).clamp(0.0, 1.0)
-                                        : 0.0,
-                                    onTapImage: (url) => _openFullScreenImage(url),
-                                    onToggleVoice: () => _playOrPauseVoice(msg),
-                                    onSeekVoice: (v) async {
-                                      if (_playingMsgId == msg.id && _audioDur.inMilliseconds > 0) {
-                                        await _audioPlayer.seek(
-                                          Duration(milliseconds: (v * _audioDur.inMilliseconds).round()),
-                                        );
-                                      }
-                                    },
-                                    onRetry: () => _sendMessage(retryTarget: msg),
-                                    onLongPress: () => _showMessageActions(msg, isMe),
-                                    onReply: () => setState(() => _replyingTo = msg),
                                   ),
                                 ],
-                              );
-                            },
-                          ),
+                              )
+                            : ListView.builder(
+                                controller: _scrollCtrl,
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                                itemCount: _messages.length + (_hasMore ? 1 : 0),
+                                itemBuilder: (context, index) {
+                                  if (_hasMore && index == 0) {
+                                    return Center(
+                                      child: TextButton(
+                                        onPressed: _isLoadingMore ? null : _loadOlderMessages,
+                                        child: Text(
+                                          _isLoadingMore ? 'Loading...' : 'Load earlier messages',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                  final msgIdx = _hasMore ? index - 1 : index;
+                                  final msg = _messages[msgIdx];
+                                  final isMe = msg.senderId == user?.id;
+                                  final prev = msgIdx > 0 ? _messages[msgIdx - 1] : null;
+                                  final showDateSep = prev == null ||
+                                      _dateLabel(prev.createdAt) != _dateLabel(msg.createdAt);
+                                  final effectSpec = findLoveEffect(msg.effectId);
+
+                                  return Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (showDateSep)
+                                        Center(
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(vertical: 10),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: context.ssSurfaceHigh,
+                                                borderRadius: BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                _dateLabel(msg.createdAt),
+                                                style: AppTypography.caption.copyWith(color: context.ssTextSecondary),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      Align(
+                                        alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                                        child: _MessageBubble(
+                                          message: msg,
+                                          isMe: isMe,
+                                          effectSpec: effectSpec,
+                                          resolvedMediaUrl: msg.resolvedMediaUrl(AuthNotifier.apiBaseUrl, token),
+                                          isPlayingVoice: _playingMsgId == msg.id && _isAudioPlaying,
+                                          audioProgress: _playingMsgId == msg.id && _audioDur.inMilliseconds > 0
+                                              ? (_audioPos.inMilliseconds / _audioDur.inMilliseconds).clamp(0.0, 1.0)
+                                              : 0.0,
+                                          onTapImage: (url) => _openFullScreenImage(url),
+                                          onTapEffect: effectSpec == null
+                                              ? null
+                                              : () => _playLoveEffect(effectSpec, text: msg.content),
+                                          onToggleVoice: () => _playOrPauseVoice(msg),
+                                          onSeekVoice: (v) async {
+                                            if (_playingMsgId == msg.id && _audioDur.inMilliseconds > 0) {
+                                              await _audioPlayer.seek(
+                                                Duration(milliseconds: (v * _audioDur.inMilliseconds).round()),
+                                              );
+                                            }
+                                          },
+                                          onRetry: () => _sendMessage(retryTarget: msg),
+                                          onLongPress: () => _showMessageActions(msg, isMe),
+                                          onReply: () => setState(() => _replyingTo = msg),
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                },
+                              ),
+                      ),
+                if (_activeEffect != null)
+                  Positioned.fill(
+                    child: LoveEffectsOverlay(
+                      effect: _activeEffect!,
+                      messageText: _activeEffectText,
+                      onFinished: () {
+                        if (mounted) setState(() => _activeEffect = null);
+                      },
+                    ),
                   ),
+              ],
+            ),
           ),
 
           if (_replyingTo != null || _editingMsg != null)
@@ -1479,7 +1520,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               color: context.ssOnPrimary,
                               size: 19,
                             ),
-                            onPressed: _isSending ? null : () => _sendMessage(),
+                            onPressed: () => _sendMessage(),
                           ),
                         ),
                       ],
@@ -1496,10 +1537,12 @@ class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     required this.message,
     required this.isMe,
+    this.effectSpec,
     required this.resolvedMediaUrl,
     required this.isPlayingVoice,
     required this.audioProgress,
     required this.onTapImage,
+    this.onTapEffect,
     required this.onToggleVoice,
     required this.onSeekVoice,
     required this.onRetry,
@@ -1509,10 +1552,12 @@ class _MessageBubble extends StatelessWidget {
 
   final ChatMessage message;
   final bool isMe;
+  final LoveEffectSpec? effectSpec;
   final String? resolvedMediaUrl;
   final bool isPlayingVoice;
   final double audioProgress;
   final ValueChanged<String> onTapImage;
+  final VoidCallback? onTapEffect;
   final VoidCallback onToggleVoice;
   final ValueChanged<double> onSeekVoice;
   final VoidCallback onRetry;
@@ -1566,6 +1611,35 @@ class _MessageBubble extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (effectSpec != null)
+                    GestureDetector(
+                      onTap: onTapEffect,
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: isMe ? 0.18 : 0.06),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(effectSpec!.emoji, style: const TextStyle(fontSize: 20)),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                '${effectSpec!.name} • Tap to replay',
+                                style: TextStyle(
+                                  color: textColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (message.mediaType == 'image' && resolvedMediaUrl != null) ...[
                     GestureDetector(
                       onTap: () => onTapImage(resolvedMediaUrl!),
@@ -1656,9 +1730,13 @@ class _MessageBubble extends StatelessWidget {
                           )
                         else
                           Icon(
-                            message.isRead ? Icons.done_all_rounded : Icons.done_rounded,
+                            (message.isRead || message.delivered)
+                                ? Icons.done_all_rounded
+                                : Icons.done_rounded,
                             size: 14,
-                            color: message.isRead ? AppColors.primaryLight : textColor.withValues(alpha: 0.8),
+                            color: message.isRead
+                                ? const Color(0xFF7BE7FF)
+                                : textColor.withValues(alpha: 0.78),
                           ),
                       ],
                     ],
@@ -1722,28 +1800,6 @@ class _AttachmentAction extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(label, style: AppTypography.caption.copyWith(color: context.ssTextPrimary)),
-        ],
-      ),
-    );
-  }
-}
-
-class _GiftChip extends StatelessWidget {
-  const _GiftChip({required this.emoji, required this.name, required this.onTap});
-  final String emoji;
-  final String name;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Column(
-        children: [
-          Text(emoji, style: const TextStyle(fontSize: 28)),
-          const SizedBox(height: 4),
-          Text(name, style: AppTypography.caption.copyWith(color: context.ssTextSecondary)),
         ],
       ),
     );

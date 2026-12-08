@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
@@ -29,7 +30,9 @@ class NotificationService {
 
   static void _handleNotificationData(Map<String, dynamic> data) {
     final type = (data['type'] ?? '').toString();
-    if (type == 'chat_message' ||
+    if (type == 'love_pulse' || type == 'pulse') {
+      onNavigateRoute?.call('/connect');
+    } else if (type == 'chat_message' ||
         type == 'incoming_call' ||
         type == 'missed_call') {
       onNavigateRoute?.call('/chat');
@@ -38,11 +41,38 @@ class NotificationService {
     }
   }
 
+  /// Double-beat ("lub-dub") heartbeat vibration pattern in milliseconds.
+  static final Int64List heartbeatVibrationPattern =
+      Int64List.fromList(<int>[0, 140, 90, 220, 420, 140, 90, 220]);
+
+  /// Plays a subtle two-beat heartbeat haptic sequence on supported devices.
+  static Future<void> triggerHeartbeatVibration() async {
+    try {
+      await HapticFeedback.heavyImpact();
+      await Future.delayed(const Duration(milliseconds: 140));
+      await HapticFeedback.mediumImpact();
+      await Future.delayed(const Duration(milliseconds: 360));
+      await HapticFeedback.heavyImpact();
+      await Future.delayed(const Duration(milliseconds: 140));
+      await HapticFeedback.mediumImpact();
+    } catch (_) {}
+  }
+
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
     'soulsync_alerts',
     'SoulSync Couple Alerts',
-    description: 'Messages, Love Pulses, Mood Sync, Gifts, Letters, and Safety Alerts',
+    description: 'Messages, Mood Sync, Gifts, Letters, and Safety Alerts',
     importance: Importance.high,
+  );
+
+  static final AndroidNotificationChannel _pulseChannel =
+      AndroidNotificationChannel(
+    'soulsync_love_pulse',
+    'Love Pulses & Heartbeat',
+    description: 'Real-time Love Pulses with heartbeat vibration',
+    importance: Importance.max,
+    enableVibration: true,
+    vibrationPattern: heartbeatVibrationPattern,
   );
 
   static Future<void> initializeForUser(String userId) async {
@@ -51,10 +81,24 @@ class NotificationService {
       if (!_initialized) {
         const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
         const initSettings = InitializationSettings(android: androidInit);
-        await _local.initialize(initSettings);
+        await _local.initialize(
+          initSettings,
+          onDidReceiveNotificationResponse: (NotificationResponse resp) {
+            final payload = resp.payload;
+            if (payload != null && payload.isNotEmpty) {
+              try {
+                final decoded = jsonDecode(payload);
+                if (decoded is Map<String, dynamic>) {
+                  _handleNotificationData(decoded);
+                }
+              } catch (_) {}
+            }
+          },
+        );
         final androidPlugin = _local.resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>();
         await androidPlugin?.createNotificationChannel(_channel);
+        await androidPlugin?.createNotificationChannel(_pulseChannel);
         _initialized = true;
       }
 
@@ -78,18 +122,25 @@ class NotificationService {
 
       FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
         final notif = msg.notification;
-        if (notif == null) return;
+        final isPulse = (msg.data['type'] ?? '').toString() == 'love_pulse';
+        if (isPulse) {
+          triggerHeartbeatVibration();
+        }
+        if (notif == null && !isPulse) return;
+        final ch = isPulse ? _pulseChannel : _channel;
         _local.show(
-          notif.hashCode,
-          notif.title ?? 'SoulSync',
-          notif.body ?? '',
+          notif?.hashCode ?? DateTime.now().millisecondsSinceEpoch,
+          notif?.title ?? (msg.data['sender_name'] != null ? '💖 ${msg.data['sender_name']} sent a Love Pulse' : 'SoulSync'),
+          notif?.body ?? (msg.data['pulse_type']?.toString() ?? ''),
           NotificationDetails(
             android: AndroidNotificationDetails(
-              _channel.id,
-              _channel.name,
-              channelDescription: _channel.description,
-              importance: Importance.high,
-              priority: Priority.high,
+              ch.id,
+              ch.name,
+              channelDescription: ch.description,
+              importance: ch.importance,
+              priority: Priority.max,
+              enableVibration: true,
+              vibrationPattern: isPulse ? heartbeatVibrationPattern : null,
             ),
           ),
           payload: jsonEncode(msg.data),

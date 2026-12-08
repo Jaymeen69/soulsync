@@ -141,6 +141,11 @@ def handle_get_messages(handler, db, query, send_json):
 
     msgs.sort(key=lambda x: x.get("created_at", ""))
 
+    # Mark partner's messages as delivered once partner fetches them
+    for m in msgs:
+        if m.get("sender_id") != uid and not m.get("delivered"):
+            m["delivered"] = True
+
     if after_ts:
         msgs = [m for m in msgs if (m.get("created_at") or "") > after_ts]
         has_more = False
@@ -201,12 +206,13 @@ def handle_post_message(handler, db, data, save_db_fn, send_json):
     content = (data.get("content") or "").strip()
     media_type = (data.get("media_type") or "text").strip()
     media_url = data.get("media_url")
+    effect_id = (data.get("effect_id") or "").strip() or None
     voice_duration = data.get("voice_duration")
 
     if len(content) > 4000:
         send_json(400, {"error": "Message cannot exceed 4000 characters."})
         return
-    if not content and not media_url:
+    if not content and not media_url and not effect_id:
         send_json(400, {"error": "Message content or media required."})
         return
 
@@ -219,12 +225,13 @@ def handle_post_message(handler, db, data, save_db_fn, send_json):
         "content": content,
         "media_type": media_type,
         "media_url": media_url,
+        "effect_id": effect_id,
         "voice_duration": voice_duration,
         "reply_to_id": data.get("reply_to_id"),
         "reply_preview": data.get("reply_preview"),
         "reactions": {},
         "is_read": False,
-        "delivered": True,
+        "delivered": False,
         "deleted_for": [],
         "deleted_for_everyone": False,
         "edited_at": None,
@@ -238,6 +245,27 @@ def handle_post_message(handler, db, data, save_db_fn, send_json):
         stats["image_messages"] = stats.get("image_messages", 0) + 1
     elif media_type == "voice":
         stats["voice_messages"] = stats.get("voice_messages", 0) + 1
+
+    # Push notification to partner for new message / Love Effect
+    couple = next((c for c in db.get("couples", []) if c.get("id") == couple_id), None)
+    if couple:
+        pid = couple.get("p2_id") if couple.get("p1_id") == user["id"] else couple.get("p1_id")
+        if pid:
+            sender_disp = new_msg["sender_name"]
+            preview_body = content[:80] if content else ("Sent a Love Effect ✨" if effect_id else f"Sent {media_type}")
+            auth_security_module.send_fcm_push(
+                db,
+                pid,
+                f"💬 {sender_disp}",
+                preview_body,
+                category="chat",
+                data={
+                    "type": "chat_message",
+                    "couple_id": couple_id,
+                    "message_id": new_msg["id"],
+                    "effect_id": effect_id or "",
+                },
+            )
 
     # Record streak activity
     s_dict = db.setdefault("streaks", {}).setdefault(

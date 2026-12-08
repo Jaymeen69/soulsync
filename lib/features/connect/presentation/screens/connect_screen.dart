@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -5,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../../core/services/notification_service.dart';
 import '../../../../shared/widgets/soulsync_button.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 
@@ -24,6 +26,10 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
   final TextEditingController _moodNoteCtrl = TextEditingController();
 
   Map<String, dynamic>? _partnerLatestMood;
+  Timer? _pulsePollTimer;
+  String? _lastSeenIncomingPulseId;
+  bool _seededInitialPulse = false;
+  Map<String, dynamic>? _incomingPulseBanner;
 
   static const List<_PulseType> _pulseTypes = [
     _PulseType(name: 'Love', emoji: '❤️', icon: Icons.favorite_rounded, color: AppColors.pulseLove),
@@ -48,12 +54,66 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
   void initState() {
     super.initState();
     _fetchMoodData();
+    _fetchIncomingPulses();
+    _pulsePollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (mounted) _fetchIncomingPulses();
+    });
   }
 
   @override
   void dispose() {
+    _pulsePollTimer?.cancel();
     _moodNoteCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _fetchIncomingPulses() async {
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner || (user.coupleId ?? '').isEmpty) return;
+    try {
+      final res = await http.get(
+        Uri.parse('${AuthNotifier.apiBaseUrl}/api/pulses?couple_id=${Uri.encodeComponent(user.coupleId!)}'),
+        headers: AuthNotifier.authHeaders(),
+      ).timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) return;
+      final data = jsonDecode(res.body);
+      final list = data is Map<String, dynamic>
+          ? (data['pulses'] as List<dynamic>? ?? [])
+          : <dynamic>[];
+      final incoming = list
+          .whereType<Map<String, dynamic>>()
+          .where((p) => p['sender_id'] != user.id)
+          .toList();
+      if (!_seededInitialPulse) {
+        _seededInitialPulse = true;
+        if (incoming.isNotEmpty) {
+          _lastSeenIncomingPulseId = incoming.first['id']?.toString();
+        }
+        return;
+      }
+      if (incoming.isNotEmpty) {
+        final latest = incoming.first;
+        final latestId = latest['id']?.toString();
+        if (latestId != null && latestId != _lastSeenIncomingPulseId) {
+          _lastSeenIncomingPulseId = latestId;
+          NotificationService.triggerHeartbeatVibration();
+          if (mounted) {
+            setState(() {
+              _incomingPulseBanner = latest;
+              _pulseHistory.insert(
+                0,
+                '${latest['type'] ?? '❤️'} from ${latest['sender'] ?? 'Partner'} • just now',
+              );
+            });
+            Future.delayed(const Duration(seconds: 4), () {
+              if (mounted && _incomingPulseBanner?['id'] == latestId) {
+                setState(() => _incomingPulseBanner = null);
+              }
+            });
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _fetchMoodData() async {
@@ -93,8 +153,10 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
     try {
       final res = await http.post(
         Uri.parse('${AuthNotifier.apiBaseUrl}/api/pulse'),
-        headers: {'Content-Type': 'application/json'},
+        headers: AuthNotifier.authHeaders(),
         body: jsonEncode({
+          'couple_id': user.coupleId,
+          'sender_id': user.id,
           'sender': user.displayName,
           'recipient': user.partnerName ?? 'Partner',
           'type': '${pulse.name} ${pulse.emoji}',
@@ -221,6 +283,29 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                     'Instant haptic & emotional signal to your partner',
                     style: AppTypography.bodySmall,
                   ),
+                  if (_incomingPulseBanner != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        gradient: AppColors.primaryGradient,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.favorite_rounded, color: Colors.white, size: 22),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '${_incomingPulseBanner!['sender'] ?? 'Partner'} sent you ${_incomingPulseBanner!['type'] ?? 'Love ❤️'}!',
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 24),
 
                   // Animated Pulse Big Bubble

@@ -5,8 +5,9 @@ class ChatMessage {
   final String senderId;
   final String senderName;
   final String content;
-  final String mediaType; // 'text', 'image', 'voice', 'gift'
+  final String mediaType; // 'text', 'image', 'voice', 'gift', 'love_effect'
   final String? mediaUrl;
+  final String? effectId;
   final String? voiceDuration;
   final String? replyToId;
   final String? replyPreview;
@@ -28,6 +29,7 @@ class ChatMessage {
     required this.content,
     this.mediaType = 'text',
     this.mediaUrl,
+    this.effectId,
     this.voiceDuration,
     this.replyToId,
     this.replyPreview,
@@ -61,6 +63,7 @@ class ChatMessage {
       content: content ?? this.content,
       mediaType: mediaType,
       mediaUrl: mediaUrl,
+      effectId: effectId,
       voiceDuration: voiceDuration,
       replyToId: replyToId,
       replyPreview: replyPreview,
@@ -106,12 +109,13 @@ class ChatMessage {
       content: json['content']?.toString() ?? '',
       mediaType: json['media_type']?.toString() ?? 'text',
       mediaUrl: json['media_url']?.toString(),
+      effectId: json['effect_id']?.toString(),
       voiceDuration: json['voice_duration']?.toString(),
       replyToId: json['reply_to_id']?.toString(),
       replyPreview: json['reply_preview']?.toString(),
       reactions: parsedReactions,
       isRead: json['is_read'] == true,
-      delivered: json['delivered'] != false,
+      delivered: json['delivered'] == true,
       isSending: json['is_sending'] == true,
       isFailed: json['is_failed'] == true,
       deletedForEveryone: json['deleted_for_everyone'] == true,
@@ -133,6 +137,7 @@ class ChatMessage {
         'content': content,
         'media_type': mediaType,
         'media_url': mediaUrl,
+        'effect_id': effectId,
         'voice_duration': voiceDuration,
         'reply_to_id': replyToId,
         'reply_preview': replyPreview,

@@ -877,14 +877,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             style: ElevatedButton.styleFrom(backgroundColor: AppColors.error, foregroundColor: Colors.white),
             onPressed: () async {
               Navigator.pop(ctx);
-              await http.post(
-                Uri.parse('${AuthNotifier.apiBaseUrl}/api/account/disconnect-couple'),
-                headers: {'Content-Type': 'application/json'},
-                body: jsonEncode({'user_id': user.id, 'couple_id': user.coupleId}),
-              );
-              ref.read(authRepositoryProvider).updateProfile(coupleId: null, partnerName: null);
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Couple space unlinked. Shared memories securely preserved.')));
+              try {
+                await ref.read(authProvider.notifier).disconnectPartner();
+                if (!mounted) return;
+                ScaffoldMessenger.of(this.context).showSnackBar(
+                  const SnackBar(content: Text('Couple space unlinked. Shared memories securely preserved.')),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(this.context).showSnackBar(
+                  SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))),
+                );
+              }
             },
             child: const Text('Disconnect'),
           ),

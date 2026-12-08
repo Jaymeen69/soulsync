@@ -550,8 +550,13 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             }).encode("utf-8"))
 
         elif path == "/api/pulses":
-            self._set_headers(200)
-            self.wfile.write(json.dumps(db.get("pulses", [])).encode("utf-8"))
+            cid = query.get("couple_id", [""])[0].strip()
+            pulses = db.get("pulses", [])
+            if cid:
+                filtered = [p for p in pulses if p.get("couple_id") == cid]
+                self._send_json(200, {"status": "success", "pulses": filtered[:50]})
+                return
+            self._send_json(200, pulses)
 
         elif path == "/api/questions":
             self._set_headers(200)
@@ -2687,23 +2692,68 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 17. LOVE PULSES
         elif path == "/api/pulse":
-            sender = data.get("sender", "Partner")
+            auth_user, _ = verify_user_session_token(self, db)
+            sender_id = (data.get("sender_id") or (auth_user.get("id") if auth_user else "") or "").strip()
+            sender_user = auth_user or next((u for u in db.get("users", []) if u.get("id") == sender_id), None)
+            sender = (sender_user.get("name") if sender_user else None) or data.get("sender", "Partner")
             pulse_type = data.get("type", "Love ❤️")
-            recipient = data.get("recipient", "Partner")
+            couple_id = (data.get("couple_id") or (sender_user.get("couple_id") if sender_user else "") or "").strip()
+            partner = None
+            if couple_id:
+                couple_rec = next((c for c in db.get("couples", []) if c.get("id") == couple_id), None)
+                if couple_rec:
+                    pid = couple_rec.get("p2_id") if couple_rec.get("p1_id") == sender_id else couple_rec.get("p1_id")
+                    partner = next((u for u in db.get("users", []) if u.get("id") == pid), None)
+            recipient = (partner.get("name") if partner else None) or data.get("recipient", "Partner")
             new_pulse = {
-                "id": f"p{len(db['pulses']) + 1}",
+                "id": f"p_{int(time.time() * 1000)}_{random.randint(100, 999)}",
+                "couple_id": couple_id,
+                "sender_id": sender_id,
                 "sender": sender,
+                "recipient_id": partner.get("id") if partner else None,
                 "recipient": recipient,
                 "type": pulse_type,
                 "time": "Just now",
-                "created_at": datetime.utcnow().isoformat() + "Z"
+                "created_at": datetime.utcnow().isoformat() + "Z",
             }
             db["pulses"].insert(0, new_pulse)
+            if len(db["pulses"]) > 500:
+                db["pulses"] = db["pulses"][:500]
             db["interactions"]["Connect (Love Pulse)"] = db["interactions"].get("Connect (Love Pulse)", 0) + 1
+            fcm_sent = False
+            if partner and partner.get("id"):
+                db.setdefault("notifications", []).insert(0, {
+                    "id": f"notif_p_{int(time.time() * 1000)}",
+                    "user_id": partner["id"],
+                    "title": f"💖 {sender} sent a Love Pulse",
+                    "body": f"{pulse_type} — Tap to feel it together",
+                    "type": "love_pulse",
+                    "is_read": False,
+                    "created_at": datetime.utcnow().isoformat() + "Z",
+                })
+                push_res = auth_security_module.send_fcm_push(
+                    db,
+                    partner["id"],
+                    f"💖 {sender} sent a Love Pulse",
+                    f"{pulse_type} — Tap to feel it together",
+                    category="love_pulse",
+                    data={
+                        "type": "love_pulse",
+                        "couple_id": couple_id,
+                        "sender_id": sender_id,
+                        "sender_name": sender,
+                        "pulse_type": pulse_type,
+                        "pulse_id": new_pulse["id"],
+                    },
+                )
+                fcm_sent = bool(push_res and push_res.get("sent", 0) > 0)
             save_db(db)
-
-            self._set_headers(201)
-            self.wfile.write(json.dumps({"status": "success", "pulse": new_pulse}).encode("utf-8"))
+            self._send_json(201, {
+                "status": "success",
+                "pulse": new_pulse,
+                "delivered_to_partner": bool(partner),
+                "fcm_dispatched": fcm_sent,
+            })
 
         # 18. TELEMETRY & INTERACTIONS
         elif path == "/api/interaction":
