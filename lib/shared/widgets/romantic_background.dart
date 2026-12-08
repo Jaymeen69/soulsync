@@ -46,7 +46,8 @@ class _RomanticBackgroundState extends State<RomanticBackground>
     final isDark = context.ssIsDark;
     final primaryColor = widget.primaryGlowColor ??
         (isDark ? AppColors.primaryLight : AppColors.romanticRose);
-    final secondaryColor = widget.secondaryGlowColor ?? AppColors.primary;
+    final secondaryColor = widget.secondaryGlowColor ??
+        (isDark ? AppColors.secondaryDark : AppColors.primary);
 
     return Stack(
       children: [
@@ -57,9 +58,9 @@ class _RomanticBackgroundState extends State<RomanticBackground>
               gradient: LinearGradient(
                 colors: isDark
                     ? const [
-                        Color(0xFF0F0A1E),
-                        Color(0xFF170F2E),
-                        Color(0xFF1E1138),
+                        Color(0xFF190033),
+                        Color(0xFF20013D),
+                        Color(0xFF280B45),
                       ]
                     : const [
                         Color(0xFFFFF6F9),

@@ -10,8 +10,11 @@ class SafetyRepository {
 
   Future<SafetyStateModel> getState(String userId, String coupleId) async {
     final res = await http
-        .get(Uri.parse(
-            '$_base/api/safety/state?user_id=${Uri.encodeComponent(userId)}&couple_id=${Uri.encodeComponent(coupleId)}'))
+        .get(
+          Uri.parse(
+              '$_base/api/safety/state?user_id=${Uri.encodeComponent(userId)}&couple_id=${Uri.encodeComponent(coupleId)}'),
+          headers: AuthNotifier.authHeaders(),
+        )
         .timeout(const Duration(seconds: 25));
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     if (res.statusCode != 200) {
@@ -34,7 +37,7 @@ class SafetyRepository {
     final res = await http
         .post(
           Uri.parse('$_base/api/safety/consent'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,
@@ -72,7 +75,7 @@ class SafetyRepository {
     final res = await http
         .post(
           Uri.parse('$_base/api/safety/location'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,
@@ -107,7 +110,7 @@ class SafetyRepository {
     final res = await http
         .post(
           Uri.parse('$_base/api/safety/agreement'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,
@@ -135,7 +138,7 @@ class SafetyRepository {
     await http
         .post(
           Uri.parse('$_base/api/safety/alert'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,
@@ -157,6 +160,7 @@ class SafetyRepository {
     double? lat,
     double? lng,
     int? radiusM,
+    bool? enabled,
     String? zoneId,
     String? zoneName,
     String? eventType,
@@ -164,7 +168,7 @@ class SafetyRepository {
     final res = await http
         .post(
           Uri.parse('$_base/api/safety/safe-zones'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,
@@ -174,6 +178,7 @@ class SafetyRepository {
             if (lat != null) 'lat': lat,
             if (lng != null) 'lng': lng,
             if (radiusM != null) 'radius_m': radiusM,
+            if (enabled != null) 'enabled': enabled,
             if (zoneId != null) 'zone_id': zoneId,
             if (zoneName != null) 'zone_name': zoneName,
             if (eventType != null) 'event_type': eventType,
@@ -198,7 +203,7 @@ class SafetyRepository {
     final res = await http
         .post(
           Uri.parse('$_base/api/safety/journey'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,
@@ -228,7 +233,7 @@ class SafetyRepository {
     final res = await http
         .post(
           Uri.parse('$_base/api/safety/route'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,
@@ -254,7 +259,7 @@ class SafetyRepository {
     final res = await http
         .post(
           Uri.parse('$_base/api/safety/sos'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,
@@ -271,8 +276,11 @@ class SafetyRepository {
 
   Future<List<Map<String, dynamic>>> getHistory(String userId) async {
     final res = await http
-        .get(Uri.parse(
-            '$_base/api/safety/history?user_id=${Uri.encodeComponent(userId)}'))
+        .get(
+          Uri.parse(
+              '$_base/api/safety/history?user_id=${Uri.encodeComponent(userId)}'),
+          headers: AuthNotifier.authHeaders(),
+        )
         .timeout(const Duration(seconds: 25));
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     return (body['history'] as List<dynamic>?)
@@ -285,7 +293,7 @@ class SafetyRepository {
     await http
         .post(
           Uri.parse('$_base/api/safety/history/clear'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({'user_id': userId, 'couple_id': coupleId}),
         )
         .timeout(const Duration(seconds: 25));
@@ -296,7 +304,7 @@ class SafetyRepository {
     await http
         .post(
           Uri.parse('$_base/api/safety/notif-prefs'),
-          headers: {'Content-Type': 'application/json'},
+          headers: AuthNotifier.authHeaders(),
           body: jsonEncode({
             'user_id': userId,
             'couple_id': coupleId,

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../services/notification_service.dart';
 import 'route_names.dart';
 import '../../features/auth/presentation/screens/splash_screen.dart';
+import '../../features/auth/presentation/screens/welcome_screen.dart';
 import '../../features/auth/presentation/screens/onboarding_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/auth/presentation/screens/register_screen.dart';
@@ -21,18 +23,32 @@ import '../../features/safety/presentation/screens/driving_mode_screen.dart';
 import '../../shared/widgets/main_scaffold.dart';
 import '../../features/auth/presentation/providers/auth_provider.dart';
 
-final routerProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authProvider);
+class _RouterRefreshNotifier extends ChangeNotifier {
+  void refresh() => notifyListeners();
+}
 
-  return GoRouter(
+final routerProvider = Provider<GoRouter>((ref) {
+  final refreshNotifier = _RouterRefreshNotifier();
+  ref.listen<AsyncValue<SoulSyncUser?>>(authProvider, (prev, next) {
+    final prevUser = prev?.valueOrNull;
+    final nextUser = next.valueOrNull;
+    if (prevUser?.id != nextUser?.id || prevUser?.isEmailVerified != nextUser?.isEmailVerified) {
+      refreshNotifier.refresh();
+    }
+  });
+  ref.onDispose(refreshNotifier.dispose);
+
+  final router = GoRouter(
     initialLocation: RouteNames.splash,
-    debugLogDiagnostics: false, // Set true only during debug
+    refreshListenable: refreshNotifier,
+    debugLogDiagnostics: false,
     redirect: (context, state) {
-      final user = authState.valueOrNull;
+      final user = ref.read(authProvider).valueOrNull;
       final isAuthenticated = user != null && user.isEmailVerified;
       final isAuthRoute = [
         RouteNames.login,
         RouteNames.register,
+        RouteNames.welcome,
         RouteNames.onboarding,
         RouteNames.emailVerification,
         RouteNames.forgotPassword,
@@ -43,6 +59,15 @@ final routerProvider = Provider<GoRouter>((ref) {
       // Block unverified users strictly from accessing any protected route
       if (user != null && !user.isEmailVerified && state.matchedLocation != RouteNames.emailVerification) {
         return RouteNames.emailVerification;
+      }
+
+      // Redirect verified users with incomplete profile (e.g. new Google Sign-In) to Complete Your Profile
+      if (user != null &&
+          user.isEmailVerified &&
+          !user.profileCompleted &&
+          state.matchedLocation != RouteNames.createProfile &&
+          state.matchedLocation != RouteNames.splash) {
+        return RouteNames.createProfile;
       }
 
       // Not logged in and trying to access protected route
@@ -64,6 +89,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: RouteNames.splash,
         builder: (context, state) => const SplashScreen(),
+      ),
+      GoRoute(
+        path: RouteNames.welcome,
+        builder: (context, state) => const WelcomeScreen(),
       ),
       GoRoute(
         path: RouteNames.onboarding,
@@ -153,4 +182,6 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
     ),
   );
+  NotificationService.onNavigateRoute = (route) => router.push(route);
+  return router;
 });

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
 import '../../../../core/router/route_names.dart';
+import '../../../../shared/widgets/romantic_background.dart';
 import '../providers/auth_provider.dart';
 
 class SplashScreen extends ConsumerStatefulWidget {
@@ -15,26 +16,28 @@ class SplashScreen extends ConsumerStatefulWidget {
 
 class _SplashScreenState extends ConsumerState<SplashScreen>
     with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _fadeAnim;
-  late Animation<double> _scaleAnim;
-  late Animation<double> _pulseAnim;
+  late final AnimationController _controller;
+  late final Animation<double> _fadeAnim;
+  late final Animation<double> _scaleAnim;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1800),
+      duration: const Duration(milliseconds: 1400),
     );
     _fadeAnim = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: const Interval(0.0, 0.5, curve: Curves.easeIn)),
+      CurvedAnimation(
+        parent: _controller,
+        curve: const Interval(0.0, 0.55, curve: Curves.easeOut),
+      ),
     );
-    _scaleAnim = Tween<double>(begin: 0.8, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: const Interval(0.0, 0.6, curve: Curves.easeOutBack)),
-    );
-    _pulseAnim = Tween<double>(begin: 1.0, end: 1.06).animate(
-      CurvedAnimation(parent: _controller, curve: const Interval(0.6, 1.0, curve: Curves.easeInOut)),
+    _scaleAnim = Tween<double>(begin: 0.88, end: 1.0).animate(
+      CurvedAnimation(
+        parent: _controller,
+        curve: const Interval(0.0, 0.7, curve: Curves.easeOutBack),
+      ),
     );
 
     _controller.forward();
@@ -42,11 +45,16 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
   }
 
   Future<void> _navigate() async {
-    await Future.delayed(const Duration(milliseconds: 2400));
+    await Future.delayed(const Duration(milliseconds: 1600));
     if (!mounted) return;
-    final authState = ref.read(authProvider);
-    final isLoggedIn = authState.valueOrNull != null;
-    context.go(isLoggedIn ? RouteNames.home : RouteNames.onboarding);
+    final user = ref.read(authProvider).valueOrNull;
+    if (user != null) {
+      context.go(
+        user.isEmailVerified ? RouteNames.home : RouteNames.emailVerification,
+      );
+    } else {
+      context.go(RouteNames.welcome);
+    }
   }
 
   @override
@@ -57,27 +65,15 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
   @override
   Widget build(BuildContext context) {
+    final isDark = context.ssIsDark;
+
     return Scaffold(
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              Color(0xFF1E0A3C),
-              Color(0xFF3D167E),
-              Color(0xFF6C3EBC),
-              Color(0xFFE8498A),
-            ],
-            stops: [0.0, 0.35, 0.7, 1.0],
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-          ),
-        ),
+      body: RomanticBackground(
+        showFloatingHearts: false,
         child: SafeArea(
           child: AnimatedBuilder(
             animation: _controller,
-            builder: (context, child) {
+            builder: (context, _) {
               return FadeTransition(
                 opacity: _fadeAnim,
                 child: ScaleTransition(
@@ -88,117 +84,130 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Spacer(),
-
-                          // Romantic Logo Emblem Badge
-                          Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              // Outer Glowing Aura
-                              Container(
-                                width: 170 * _pulseAnim.value,
-                                height: 170 * _pulseAnim.value,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: const Color(0xFFE8498A).withOpacity(0.45),
-                                      blurRadius: 40,
-                                      spreadRadius: 10,
-                                    ),
-                                  ],
-                                ),
+                          const Spacer(flex: 2),
+                          // Top sanctuary badge
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(999),
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.06)
+                                  : AppColors.primary.withValues(alpha: 0.08),
+                              border: Border.all(
+                                color: isDark
+                                    ? Colors.white.withValues(alpha: 0.14)
+                                    : AppColors.borderLight,
                               ),
-
-                              // Official App Logo
-                              Container(
-                                width: 150,
-                                height: 150,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(32),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withOpacity(0.35),
-                                      blurRadius: 20,
-                                      offset: const Offset(0, 10),
-                                    ),
-                                  ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.favorite_border_rounded,
+                                  size: 14,
+                                  color: context.ssPrimary,
                                 ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(32),
-                                  child: Image.asset(
-                                    'assets/images/app_logo.png',
-                                    fit: BoxFit.cover,
+                                const SizedBox(width: 6),
+                                Text(
+                                  'PRIVATE SANCTUARY FOR TWO',
+                                  style: AppTypography.caption.copyWith(
+                                    color: context.ssTextSecondary,
+                                    letterSpacing: 1.2,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 32),
-
-                          // Brand Title
-                          const Text(
-                            'SoulSync',
-                            style: TextStyle(
-                              fontFamily: 'Nunito',
-                              fontSize: 40,
-                              fontWeight: FontWeight.w900,
-                              color: Colors.white,
-                              letterSpacing: 1.5,
-                              shadows: [
-                                Shadow(color: Colors.black38, blurRadius: 12, offset: Offset(0, 4)),
                               ],
                             ),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 36),
 
-                          // Tagline
+                          // Glowing SoulSync Emblem
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                            width: 154,
+                            height: 154,
+                            padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(color: Colors.white.withOpacity(0.2)),
+                              shape: BoxShape.circle,
+                              color: isDark
+                                  ? AppColors.darkSurface.withValues(alpha: 0.75)
+                                  : Colors.white,
+                              border: Border.all(
+                                color: context.ssPrimary.withValues(alpha: 0.3),
+                                width: 1.5,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: context.ssPrimary
+                                      .withValues(alpha: isDark ? 0.35 : 0.2),
+                                  blurRadius: 36,
+                                  spreadRadius: 4,
+                                ),
+                                BoxShadow(
+                                  color: context.ssSecondary
+                                      .withValues(alpha: isDark ? 0.22 : 0.12),
+                                  blurRadius: 24,
+                                  spreadRadius: 2,
+                                ),
+                              ],
                             ),
-                            child: const Text(
-                              'Connect • Share • Grow Together 💞',
-                              style: TextStyle(
-                                fontFamily: 'Nunito',
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                                letterSpacing: 0.5,
+                            child: ClipOval(
+                              child: Image.asset(
+                                'assets/images/soulsync_emblem.png',
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => Icon(
+                                  Icons.favorite_rounded,
+                                  size: 64,
+                                  color: context.ssPrimary,
+                                ),
                               ),
                             ),
                           ),
+                          const SizedBox(height: 32),
 
-                          const Spacer(),
-
-                          // Modern Security Badge
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white70),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Text(
-                                'End-to-End Encrypted Couple Space 🔒',
-                                style: TextStyle(
-                                  fontFamily: 'Nunito',
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.white.withOpacity(0.7),
-                                ),
-                              ),
-                            ],
+                          // Brand Title in Newsreader
+                          Text(
+                            'SoulSync',
+                            style: AppTypography.displayLarge.copyWith(
+                              fontSize: 44,
+                              color: context.ssTextPrimary,
+                              letterSpacing: -0.6,
+                            ),
                           ),
-                          const SizedBox(height: 24),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Two Hearts. One Connection. Zero Distance.',
+                            textAlign: TextAlign.center,
+                            style: AppTypography.bodyMedium.copyWith(
+                              color: context.ssTextSecondary,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+
+                          const Spacer(flex: 2),
+
+                          // Clean loading state
+                          SizedBox(
+                            width: 26,
+                            height: 26,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                context.ssPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            'Preparing your private space...',
+                            style: AppTypography.caption.copyWith(
+                              color: context.ssTextHint,
+                            ),
+                          ),
+                          const SizedBox(height: 32),
                         ],
                       ),
                     ),

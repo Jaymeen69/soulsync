@@ -14,6 +14,7 @@ import '../../../../core/theme/theme_provider.dart';
 import '../../../../shared/utils/validators.dart';
 import '../../../../shared/widgets/soulsync_text_field.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import 'help_support_screen.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -136,7 +137,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   void _showEditProfileDialog(SoulSyncUser user) {
     final nameCtrl = TextEditingController(text: user.displayName);
     final partnerCtrl = TextEditingController(text: user.partnerName ?? '');
-    final bioCtrl = TextEditingController(text: 'Always thinking of you 💕');
+    final bioCtrl = TextEditingController(text: '');
 
     showDialog(
       context: context,
@@ -283,10 +284,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     decoration: const InputDecoration(labelText: 'Provider', isDense: true),
                     items: const [
                       DropdownMenuItem(value: 'google', child: Text('Google')),
-                      DropdownMenuItem(value: 'apple', child: Text('Apple')),
-                      DropdownMenuItem(value: 'instagram', child: Text('Instagram')),
-                      DropdownMenuItem(value: 'facebook', child: Text('Facebook')),
-                      DropdownMenuItem(value: 'other', child: Text('Other')),
                     ],
                     onChanged: (v) => setDlgState(() => selectedProvider = v ?? 'google'),
                   ),
@@ -553,20 +550,20 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                SwitchListTile(title: const Text('Couple Chat Messages', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifChat, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifChat = v)),
-                SwitchListTile(title: const Text('Voice Messages', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifVoice, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifVoice = v)),
-                SwitchListTile(title: const Text('Voice & Video Calls', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifCalls, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifCalls = v)),
-                SwitchListTile(title: const Text('Love Pulses', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifPulses, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifPulses = v)),
-                SwitchListTile(title: const Text('Mood Sync Updates', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifMood, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifMood = v)),
-                SwitchListTile(title: const Text('Daily Questions', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifQuestions, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifQuestions = v)),
-                SwitchListTile(title: const Text('Gifts & Surprises', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifGifts, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifGifts = v)),
-                SwitchListTile(title: const Text('Love Letters & Schedules', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifLetters, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifLetters = v)),
-                SwitchListTile(title: const Text('Reunion & Anniversary Reminders', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifReunion, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifReunion = v)),
-                SwitchListTile(title: const Text('Safety & Speed Alerts (Non-SOS)', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifSafety, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifSafety = v)),
+                SwitchListTile(title: const Text('Couple Chat Messages', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifChat, onChanged: (v) => setDlgState(() => _notifChat = v)),
+                SwitchListTile(title: const Text('Voice Messages', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifVoice, onChanged: (v) => setDlgState(() => _notifVoice = v)),
+                SwitchListTile(title: const Text('Voice & Video Calls', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifCalls, onChanged: (v) => setDlgState(() => _notifCalls = v)),
+                SwitchListTile(title: const Text('Love Pulses', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifPulses, onChanged: (v) => setDlgState(() => _notifPulses = v)),
+                SwitchListTile(title: const Text('Mood Sync Updates', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifMood, onChanged: (v) => setDlgState(() => _notifMood = v)),
+                SwitchListTile(title: const Text('Daily Questions', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifQuestions, onChanged: (v) => setDlgState(() => _notifQuestions = v)),
+                SwitchListTile(title: const Text('Gifts & Surprises', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifGifts, onChanged: (v) => setDlgState(() => _notifGifts = v)),
+                SwitchListTile(title: const Text('Love Letters & Schedules', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifLetters, onChanged: (v) => setDlgState(() => _notifLetters = v)),
+                SwitchListTile(title: const Text('Reunion & Anniversary Reminders', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifReunion, onChanged: (v) => setDlgState(() => _notifReunion = v)),
+                SwitchListTile(title: const Text('Safety & Speed Alerts (Non-SOS)', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifSafety, onChanged: (v) => setDlgState(() => _notifSafety = v)),
                 const Divider(),
-                SwitchListTile(title: const Text('Notification Sound', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifSound, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifSound = v)),
-                SwitchListTile(title: const Text('Vibration', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifVibration, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifVibration = v)),
-                SwitchListTile(title: const Text('Quiet Hours (11 PM – 7 AM UTC)', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Emergency SOS alerts bypass quiet hours', style: TextStyle(fontSize: 11)), value: _notifQuietHours, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _notifQuietHours = v)),
+                SwitchListTile(title: const Text('Notification Sound', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifSound, onChanged: (v) => setDlgState(() => _notifSound = v)),
+                SwitchListTile(title: const Text('Vibration', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), value: _notifVibration, onChanged: (v) => setDlgState(() => _notifVibration = v)),
+                SwitchListTile(title: const Text('Quiet Hours (11 PM – 7 AM UTC)', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Emergency SOS alerts bypass quiet hours', style: TextStyle(fontSize: 11)), value: _notifQuietHours, onChanged: (v) => setDlgState(() => _notifQuietHours = v)),
               ],
             ),
           ),
@@ -626,12 +623,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                SwitchListTile(title: const Text('Online Status Visibility', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Let partner see when you are active', style: TextStyle(fontSize: 11)), value: _showOnlineStatus, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _showOnlineStatus = v)),
-                SwitchListTile(title: const Text('Last Seen Visibility', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Share last active timestamp with partner', style: TextStyle(fontSize: 11)), value: _showLastSeen, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _showLastSeen = v)),
-                SwitchListTile(title: const Text('Message Read Receipts', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Double checkmarks when read', style: TextStyle(fontSize: 11)), value: _readReceipts, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _readReceipts = v)),
-                SwitchListTile(title: const Text('Share Mood with Partner', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Allow partner to see non-private moods', style: TextStyle(fontSize: 11)), value: _shareMood, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _shareMood = v)),
-                SwitchListTile(title: const Text('Allow Location Sharing', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Consent for SoulSafe location features', style: TextStyle(fontSize: 11)), value: _shareLocation, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _shareLocation = v)),
-                SwitchListTile(title: const Text('Hide Notification Previews', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Mask private message content on lock screen', style: TextStyle(fontSize: 11)), value: _hideNotifPreview, activeColor: AppColors.primary, onChanged: (v) => setDlgState(() => _hideNotifPreview = v)),
+                SwitchListTile(title: const Text('Online Status Visibility', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Let partner see when you are active', style: TextStyle(fontSize: 11)), value: _showOnlineStatus, onChanged: (v) => setDlgState(() => _showOnlineStatus = v)),
+                SwitchListTile(title: const Text('Last Seen Visibility', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Share last active timestamp with partner', style: TextStyle(fontSize: 11)), value: _showLastSeen, onChanged: (v) => setDlgState(() => _showLastSeen = v)),
+                SwitchListTile(title: const Text('Message Read Receipts', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Double checkmarks when read', style: TextStyle(fontSize: 11)), value: _readReceipts, onChanged: (v) => setDlgState(() => _readReceipts = v)),
+                SwitchListTile(title: const Text('Share Mood with Partner', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Allow partner to see non-private moods', style: TextStyle(fontSize: 11)), value: _shareMood, onChanged: (v) => setDlgState(() => _shareMood = v)),
+                SwitchListTile(title: const Text('Allow Location Sharing', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Consent for SoulSafe location features', style: TextStyle(fontSize: 11)), value: _shareLocation, onChanged: (v) => setDlgState(() => _shareLocation = v)),
+                SwitchListTile(title: const Text('Hide Notification Previews', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)), subtitle: const Text('Mask private message content on lock screen', style: TextStyle(fontSize: 11)), value: _hideNotifPreview, onChanged: (v) => setDlgState(() => _hideNotifPreview = v)),
               ],
             ),
           ),
@@ -924,10 +921,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Widget build(BuildContext context) {
     final user = ref.watch(currentUserProvider);
     final themeMode = ref.watch(themeModeProvider);
-    final userName = user?.displayName ?? 'You';
-    final userEmail = user?.email ?? 'you@example.com';
-    final partnerName = user?.partnerName ?? 'Partner';
-    final inviteCode = user?.inviteCode ?? 'SOUL-8492';
+    final userName = (user?.displayName.isNotEmpty ?? false) ? user!.displayName : 'You';
+    final userEmail = user?.email ?? '';
+    final partnerName = user?.isConnectedToPartner == true ? (user?.partnerName ?? 'Partner') : 'Not connected';
+    final inviteCode = user?.inviteCode ?? '';
     final avatarUrl = user?.avatarUrl;
 
     return Scaffold(
@@ -987,26 +984,30 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(userName, style: AppTypography.headlineSmall),
+                        Text(userName, style: AppTypography.headlineSmall.copyWith(color: context.ssTextPrimary)),
                         const SizedBox(height: 2),
-                        Text(userEmail, style: AppTypography.bodySmall),
+                        Text(userEmail, style: AppTypography.bodySmall.copyWith(color: context.ssTextSecondary)),
                         const SizedBox(height: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                           decoration: BoxDecoration(
-                            color: AppColors.success.withOpacity(0.12),
+                            color: (user?.isConnectedToPartner == true ? AppColors.success : context.ssPrimary).withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: const Text(
-                            'Connected Couple Space 🔒',
-                            style: TextStyle(color: AppColors.success, fontWeight: FontWeight.w700, fontSize: 11),
+                          child: Text(
+                            user?.isConnectedToPartner == true ? 'Connected Couple Space 🔒' : 'Not Connected Yet',
+                            style: TextStyle(
+                              color: user?.isConnectedToPartner == true ? AppColors.success : context.ssPrimary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 11,
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.edit_outlined, color: AppColors.primary),
+                    icon: Icon(Icons.edit_outlined, color: context.ssPrimary),
                     onPressed: () {
                       if (user != null) _showEditProfileDialog(user);
                     },
@@ -1030,69 +1031,124 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          Icon(Icons.favorite_rounded, color: context.ssAccent, size: 20),
-                          const SizedBox(width: 8),
-                          Text('Space with $partnerName', style: AppTypography.titleLarge),
-                        ],
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Icon(Icons.favorite_rounded, color: context.ssAccent, size: 20),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Space with $partnerName',
+                                style: AppTypography.titleLarge,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      TextButton(
-                        onPressed: () {
-                          if (user != null) _showUnpairConfirmation(user);
-                        },
-                        child: const Text('Unpair', style: TextStyle(color: AppColors.error, fontSize: 12)),
-                      ),
+                      if (user?.isConnectedToPartner == true)
+                        TextButton(
+                          onPressed: () {
+                            if (user != null) _showUnpairConfirmation(user);
+                          },
+                          child: const Text('Unpair', style: TextStyle(color: AppColors.error, fontSize: 12)),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    'Your private invitation code:',
-                    style: TextStyle(fontSize: 12, color: context.ssTextSecondary),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: context.ssInputFill,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: context.ssBorder),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          inviteCode,
-                          style: TextStyle(
-                            fontFamily: 'Nunito',
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 2,
-                            color: context.ssPrimary,
-                          ),
-                        ),
-                        InkWell(
-                          onTap: () {
-                            Clipboard.setData(ClipboardData(text: inviteCode));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Copied invite code: $inviteCode to clipboard!')),
-                            );
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: AppColors.primary,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: const Text(
-                              'Copy Code',
-                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 11),
+                  if (user?.isConnectedToPartner == true) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: context.ssInputFill,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: context.ssBorder),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 18,
+                            backgroundColor: context.ssPrimary.withValues(alpha: 0.16),
+                            child: Text(
+                              partnerName.isNotEmpty ? partnerName[0].toUpperCase() : 'P',
+                              style: TextStyle(color: context.ssPrimary, fontWeight: FontWeight.w700),
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  partnerName,
+                                  style: AppTypography.titleMedium.copyWith(color: context.ssTextPrimary),
+                                ),
+                                Text(
+                                  'Connected • Private Couple Space Active',
+                                  style: AppTypography.caption.copyWith(color: AppColors.success),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () => context.go(RouteNames.home),
+                        icon: const Icon(Icons.dashboard_rounded, size: 18),
+                        label: const Text('Open Couple Dashboard'),
+                      ),
+                    ),
+                  ] else ...[
+                    Text(
+                      'Your private invitation code:',
+                      style: TextStyle(fontSize: 12, color: context.ssTextSecondary),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: context.ssInputFill,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: context.ssBorder),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            inviteCode,
+                            style: AppTypography.titleLarge.copyWith(
+                              letterSpacing: 2.2,
+                              color: context.ssPrimary,
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () {
+                              Clipboard.setData(ClipboardData(text: inviteCode));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Copied invite code: $inviteCode to clipboard!')),
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: AppColors.primary,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                'Copy Code',
+                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 11),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1113,7 +1169,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     children: [
                       Icon(Icons.palette_outlined, color: context.ssPrimary, size: 20),
                       const SizedBox(width: 8),
-                      Text('App Appearance & Contrast', style: AppTypography.titleLarge),
+                      Expanded(
+                        child: Text(
+                          'App Appearance & Contrast',
+                          style: AppTypography.titleLarge,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -1181,6 +1244,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               onTap: () {
                 if (user != null) _showActiveSessionsDialog(user);
               },
+            ),
+            _SettingsTile(
+              icon: Icons.help_outline_rounded,
+              title: 'Help & Support',
+              subtitle: 'FAQs, bug reports & support tickets',
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HelpSupportScreen())),
             ),
             _SettingsTile(
               icon: Icons.file_download_outlined,
@@ -1252,15 +1321,20 @@ class _SettingsTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: context.ssBorder, width: 1.2),
       ),
-      child: ListTile(
-        onTap: onTap,
-        leading: CircleAvatar(
-          backgroundColor: context.ssPrimary.withValues(alpha: 0.12),
-          child: Icon(icon, color: context.ssPrimary, size: 20),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        child: ListTile(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          onTap: onTap,
+          leading: CircleAvatar(
+            backgroundColor: context.ssPrimary.withValues(alpha: 0.12),
+            child: Icon(icon, color: context.ssPrimary, size: 20),
+          ),
+          title: Text(title, style: AppTypography.titleMedium),
+          subtitle: Text(subtitle, style: AppTypography.bodySmall.copyWith(color: context.ssTextSecondary)),
+          trailing: Icon(Icons.arrow_forward_ios_rounded, size: 14, color: context.ssTextHint),
         ),
-        title: Text(title, style: AppTypography.titleMedium),
-        subtitle: Text(subtitle, style: AppTypography.bodySmall.copyWith(color: context.ssTextSecondary)),
-        trailing: Icon(Icons.arrow_forward_ios_rounded, size: 14, color: context.ssTextHint),
       ),
     );
   }

@@ -120,6 +120,7 @@ class _EmailVerificationScreenState
   }
 
   Future<void> _verifyOtp() async {
+    FocusScope.of(context).unfocus();
     final otp = _getOtp();
     if (otp.length < 6) {
       setState(() => _errorMessage =
@@ -209,13 +210,14 @@ class _EmailVerificationScreenState
         widget.email ?? ref.watch(currentUserProvider)?.email ?? 'your email';
 
     return Scaffold(
-      extendBodyBehindAppBar: true,
+      extendBodyBehindAppBar: false,
+      resizeToAvoidBottomInset: true,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
         leading: Padding(
-          padding: const EdgeInsets.only(left: 14, top: 8),
+          padding: const EdgeInsets.only(left: 14, top: 6),
           child: Container(
             decoration: BoxDecoration(
               color: context.ssSurface.withValues(alpha: 0.94),
@@ -237,42 +239,52 @@ class _EmailVerificationScreenState
           ),
         ),
       ),
-      body: RomanticBackground(
-        child: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 80,
-                      height: 80,
-                      decoration: BoxDecoration(
-                        gradient: AppColors.primaryGradient,
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppColors.romanticRose.withValues(alpha: 0.35),
-                            blurRadius: 24,
-                            offset: const Offset(0, 8),
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => FocusScope.of(context).unfocus(),
+        child: RomanticBackground(
+          child: SafeArea(
+            top: false,
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight - 32),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 480),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 72,
+                            height: 72,
+                            decoration: BoxDecoration(
+                              gradient: AppColors.primaryGradient,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: AppColors.romanticRose.withValues(alpha: 0.35),
+                                  blurRadius: 24,
+                                  offset: const Offset(0, 8),
+                                ),
+                              ],
+                            ),
+                            child: const Icon(Icons.mark_email_read_rounded,
+                                size: 36, color: Colors.white),
                           ),
-                        ],
-                      ),
-                      child: const Icon(Icons.mark_email_read_rounded,
-                          size: 42, color: Colors.white),
-                    ),
-                    const SizedBox(height: 20),
-                    Text(
-                      'Verify Your Email 🔒',
-                      style: AppTypography.displayMedium.copyWith(
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.5,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
+                          const SizedBox(height: 16),
+                          Text(
+                            'Verify Your Email 🔒',
+                            style: AppTypography.displayMedium.copyWith(
+                              color: context.ssTextPrimary,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.5,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
                     const SizedBox(height: 8),
                     Text(
                       'Check your inbox at $displayEmail for the 6-digit SoulSync code.',
@@ -441,16 +453,19 @@ class _EmailVerificationScreenState
                       onPressed: () => context.go(RouteNames.login),
                       style: TextButton.styleFrom(
                           foregroundColor: context.ssPrimary),
-                      child: const Text('Back to Sign In',
-                          style: TextStyle(fontWeight: FontWeight.w600)),
-                    ),
-                  ],
+                        child: const Text('Back to Sign In',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
         ),
       ),
-    );
+    ),
+  ),
+);
   }
 }

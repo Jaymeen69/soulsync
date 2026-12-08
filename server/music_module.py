@@ -75,6 +75,14 @@ def ensure_music_db(db):
     db.setdefault("music_error_logs", [])
     db.setdefault("music_reports", [])
     db.setdefault("youtube_cache", {})
+    db.setdefault("music_listening_history", {})  # user_id -> list of played track dicts
+    db.setdefault("public_music_categories", [
+        {"id": "mcat_romantic", "name": "Romantic Acoustics", "enabled": True, "order": 1},
+        {"id": "mcat_lofi", "name": "Late Night Lo-Fi", "enabled": True, "order": 2},
+        {"id": "mcat_road", "name": "Road Trip Vibes", "enabled": True, "order": 3},
+        {"id": "mcat_classics", "name": "Timeless Classics", "enabled": True, "order": 4},
+    ])
+    db.setdefault("public_music_playlists", [])
     cfg = db.setdefault("music_config", {
         "enabled": True,
         "allow_together_mode": True,
@@ -735,6 +743,53 @@ def handle_music_get(handler, path, query, load_db_fn, save_db_fn, get_key_fn, v
         handler.wfile.write(json.dumps({"status": "success", "recap": recap}).encode("utf-8"))
         return True
 
+    if path == "/api/music/history":
+        user_id = query.get("user_id", [""])[0]
+        couple_id = query.get("couple_id", [""])[0]
+        user, couple, _, err = verify_couple_access(db, user_id, couple_id)
+        if not user:
+            handler._set_headers(403)
+            handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+            return True
+        hist = db.get("music_listening_history", {}).get(user_id, [])
+        counts = {}
+        for h in hist:
+            vid = h.get("video_id")
+            if vid:
+                counts[vid] = counts.get(vid, 0) + 1
+        most_played = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:10]
+        sessions = [s for s in db.get("music_session_history", []) if s.get("couple_id") == couple_id]
+        handler._set_headers(200)
+        handler.wfile.write(json.dumps({
+            "status": "success",
+            "history": hist[:50],
+            "most_played": [{"video_id": k, "plays": v} for k, v in most_played],
+            "completed_sessions": sessions[:20],
+        }).encode("utf-8"))
+        return True
+
+    if path == "/api/music/discovery":
+        user_id = query.get("user_id", [""])[0]
+        couple_id = query.get("couple_id", [""])[0]
+        user, couple, _, err = verify_couple_access(db, user_id, couple_id)
+        if not user:
+            handler._set_headers(403)
+            handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+            return True
+        cats = sorted([c for c in db.get("public_music_categories", []) if c.get("enabled", True)], key=lambda x: x.get("order", 99))
+        pub_pls = [p for p in db.get("public_music_playlists", []) if p.get("status") == "published"]
+        likes = db.get("music_likes", {}).get(user_id, [])[:10]
+        hist = db.get("music_listening_history", {}).get(user_id, [])[:10]
+        handler._set_headers(200)
+        handler.wfile.write(json.dumps({
+            "status": "success",
+            "categories": cats,
+            "public_playlists": pub_pls,
+            "recent_likes": likes,
+            "recent_plays": hist,
+        }).encode("utf-8"))
+        return True
+
     if path == "/api/admin/music/overview":
         admin, err = verify_admin_fn(handler, db)
         if not admin:
@@ -770,7 +825,10 @@ def handle_music_get(handler, path, query, load_db_fn, save_db_fn, get_key_fn, v
                 "total_sessions": len(db.get("music_session_history", [])),
                 "total_playlists": len(db.get("music_playlists", [])),
                 "total_events": len(db.get("music_playback_events", [])),
+                "dedications_count": len(db.get("music_dedications", [])),
             },
+            "public_categories": db.get("public_music_categories", []),
+            "public_playlists": db.get("public_music_playlists", []),
             "active_rooms": active_rooms,
             "error_logs": db.get("music_error_logs", [])[:30],
             "reports": db.get("music_reports", [])[:30],
@@ -1421,6 +1479,117 @@ def handle_music_post(handler, path, data, load_db_fn, save_db_fn, verify_admin_
             save_db_fn(db_fresh)
         handler._set_headers(201)
         handler.wfile.write(json.dumps({"status": "success", "report": rep}).encode("utf-8"))
+        return True
+
+    if path == "/api/music/history/clear":
+        user_id = data.get("user_id")
+        couple_id = data.get("couple_id")
+        user, couple, _, err = verify_couple_access(db, user_id, couple_id)
+        if not user:
+            handler._set_headers(403)
+            handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+            return True
+        with MUSIC_LOCK:
+            db_fresh = load_db_fn()
+            ensure_music_db(db_fresh)
+            db_fresh["music_listening_history"][user_id] = []
+            save_db_fn(db_fresh)
+        handler._set_headers(200)
+        handler.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
+        return True
+
+    if path == "/api/music/history/record":
+        user_id = data.get("user_id")
+        couple_id = data.get("couple_id")
+        user, couple, _, err = verify_couple_access(db, user_id, couple_id)
+        if not user:
+            handler._set_headers(403)
+            handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+            return True
+        vid = extract_youtube_video_id(data.get("video_id") or "")
+        if not vid:
+            handler._set_headers(400)
+            handler.wfile.write(json.dumps({"error": "Valid YouTube video_id is required."}).encode("utf-8"))
+            return True
+        with MUSIC_LOCK:
+            db_fresh = load_db_fn()
+            ensure_music_db(db_fresh)
+            entry = {
+                "video_id": vid,
+                "title": sanitize_text(data.get("title") or "Track", 120),
+                "channel": sanitize_text(data.get("channel") or "", 80),
+                "played_at": now_iso,
+            }
+            lst = db_fresh["music_listening_history"].setdefault(user_id, [])
+            lst.insert(0, entry)
+            db_fresh["music_listening_history"][user_id] = lst[:100]
+            save_db_fn(db_fresh)
+        handler._set_headers(200)
+        handler.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
+        return True
+
+    if path == "/api/admin/music/categories/upsert":
+        admin, err = verify_admin_fn(handler, db)
+        if not admin:
+            handler._set_headers(401)
+            handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+            return True
+        name = sanitize_text(data.get("name") or "", 60)
+        if not name:
+            handler._set_headers(400)
+            handler.wfile.write(json.dumps({"error": "Category name is required."}).encode("utf-8"))
+            return True
+        cid = (data.get("id") or "").strip() or f"mcat_{now_ms}"
+        rec = {"id": cid, "name": name, "enabled": bool(data.get("enabled", True)), "order": int(data.get("order", 10))}
+        with MUSIC_LOCK:
+            db_fresh = load_db_fn()
+            ensure_music_db(db_fresh)
+            ex = next((c for c in db_fresh["public_music_categories"] if c.get("id") == cid), None)
+            if ex:
+                ex.update(rec)
+            else:
+                db_fresh["public_music_categories"].append(rec)
+            save_db_fn(db_fresh)
+        handler._set_headers(200)
+        handler.wfile.write(json.dumps({"status": "success", "category": rec}).encode("utf-8"))
+        return True
+
+    if path == "/api/admin/music/playlists/upsert":
+        admin, err = verify_admin_fn(handler, db)
+        if not admin:
+            handler._set_headers(401)
+            handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+            return True
+        title = sanitize_text(data.get("title") or "", 80)
+        if not title:
+            handler._set_headers(400)
+            handler.wfile.write(json.dumps({"error": "Playlist title is required."}).encode("utf-8"))
+            return True
+        pid = (data.get("id") or "").strip() or f"mpl_{now_ms}"
+        tracks = []
+        for t in (data.get("tracks") or []):
+            vid = extract_youtube_video_id((t.get("video_id") if isinstance(t, dict) else str(t)) or "")
+            if vid:
+                tracks.append({"video_id": vid, "title": sanitize_text((t.get("title") if isinstance(t, dict) else vid) or vid, 100)})
+        rec = {
+            "id": pid,
+            "title": title,
+            "category": sanitize_text(data.get("category") or "Romantic Acoustics", 60),
+            "tracks": tracks,
+            "status": (data.get("status") or "published").strip().lower(),
+            "updated_at": now_iso,
+        }
+        with MUSIC_LOCK:
+            db_fresh = load_db_fn()
+            ensure_music_db(db_fresh)
+            ex = next((p for p in db_fresh["public_music_playlists"] if p.get("id") == pid), None)
+            if ex:
+                ex.update(rec)
+            else:
+                db_fresh["public_music_playlists"].insert(0, rec)
+            save_db_fn(db_fresh)
+        handler._set_headers(200)
+        handler.wfile.write(json.dumps({"status": "success", "playlist": rec}).encode("utf-8"))
         return True
 
     if path == "/api/admin/music/config":

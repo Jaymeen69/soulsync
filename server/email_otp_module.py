@@ -58,6 +58,8 @@ def get_otp_settings():
     expiry_minutes = max(1, _env_int("OTP_EXPIRY_MINUTES", 5))
     resend_seconds = max(10, _env_int("OTP_RESEND_SECONDS", 60))
     max_attempts = max(1, _env_int("OTP_MAX_ATTEMPTS", 5))
+    max_resends = max(1, _env_int("OTP_MAX_RESENDS", 5))
+    email_daily_cap = max(1, _env_int("EMAIL_DAILY_CAP", 400))
 
     return {
         "host": host,
@@ -75,6 +77,8 @@ def get_otp_settings():
         "otp_expiry_minutes": expiry_minutes,
         "otp_resend_seconds": resend_seconds,
         "otp_max_attempts": max_attempts,
+        "otp_max_resends": max_resends,
+        "email_daily_cap": email_daily_cap,
     }
 
 
@@ -111,18 +115,97 @@ def mask_email(email):
     return f"{masked}@{domain}"
 
 
-def check_rate_limit(key, max_requests=6, window_seconds=900):
-    """Sliding-window rate limiter returning (allowed, retry_after_seconds)."""
+def check_rate_limit(key, max_requests=6, window_seconds=900, db=None):
+    """Persistent sliding-window rate limiter returning (allowed, retry_after_seconds)."""
     now = time.time()
     with EMAIL_LOCK:
-        hist = [t for t in OTP_SEND_HISTORY.get(key, []) if (now - t) < window_seconds]
+        store = db.setdefault("otp_rate_limits", {}) if db is not None else OTP_SEND_HISTORY
+        hist = [t for t in store.get(key, []) if (now - float(t)) < window_seconds]
         if len(hist) >= max_requests:
-            retry_after = int(max(1, window_seconds - (now - hist[0])))
-            OTP_SEND_HISTORY[key] = hist
+            retry_after = int(max(1, window_seconds - (now - float(hist[0]))))
+            store[key] = hist
             return False, retry_after
         hist.append(now)
-        OTP_SEND_HISTORY[key] = hist
+        store[key] = hist
+        if db is not None and len(store) > 500:
+            for k in [k for k, v in list(store.items()) if not v or (now - float(v[-1])) >= window_seconds]:
+                store.pop(k, None)
         return True, 0
+
+
+def _prune_email_usage(db, now=None):
+    now = now or time.time()
+    usage = db.setdefault("email_usage", {"events": [], "gmail_blocked_until": 0})
+    events = [e for e in usage.get("events", []) if (now - float(e.get("ts", 0))) < 86400]
+    usage["events"] = events
+    return usage
+
+
+def check_email_quota(db):
+    """Enforce global rolling 24h app cap (default 400) and Gmail cooldown circuit breaker."""
+    cfg = get_otp_settings()
+    now = time.time()
+    with EMAIL_LOCK:
+        usage = _prune_email_usage(db, now)
+        blocked_until = float(usage.get("gmail_blocked_until") or 0)
+        if blocked_until > now:
+            wait_s = int(max(1, blocked_until - now))
+            return False, "Email delivery is temporarily paused due to Gmail sending limits. Please try again later.", wait_s
+        if len(usage["events"]) >= cfg["email_daily_cap"]:
+            oldest = float(usage["events"][0]["ts"])
+            wait_s = int(max(1, 86400 - (now - oldest)))
+            return False, "Daily email verification limit reached. Please try again later.", wait_s
+        return True, None, 0
+
+
+def record_email_usage(db, category):
+    """Persist an email send event in db['email_usage'] for rolling 24h tracking."""
+    now = time.time()
+    with EMAIL_LOCK:
+        usage = _prune_email_usage(db, now)
+        usage["events"].append({"ts": now, "category": category})
+
+
+def is_gmail_quota_error(err_text):
+    lower = (err_text or "").lower()
+    return any(tok in lower for tok in ("550", "5.4.5", "limit for sending mail", "daily user sending limit", "too many messages"))
+
+
+def mark_gmail_quota_exhausted(db, cooldown_seconds=3600):
+    now = time.time()
+    with EMAIL_LOCK:
+        usage = _prune_email_usage(db, now)
+        usage["gmail_blocked_until"] = now + cooldown_seconds
+
+
+def get_email_quota_summary(db):
+    """Return rolling 24h SoulSync app email usage & remaining budget (distinguished from Gmail 500/24h account limit)."""
+    cfg = get_otp_settings()
+    now = time.time()
+    with EMAIL_LOCK:
+        usage = _prune_email_usage(db, now)
+        counts = {
+            "registration": 0,
+            "resend": 0,
+            "forgot_password": 0,
+            "admin_recovery": 0,
+            "email_change": 0,
+        }
+        for e in usage["events"]:
+            cat = e.get("category", "registration")
+            counts[cat] = counts.get(cat, 0) + 1
+        used = len(usage["events"])
+        cap = cfg["email_daily_cap"]
+        blocked_until = float(usage.get("gmail_blocked_until") or 0)
+        return {
+            "daily_cap": cap,
+            "used_last_24h": used,
+            "remaining_app_budget": max(0, cap - used),
+            "gmail_official_limit": 500,
+            "gmail_quota_paused": blocked_until > now,
+            "breakdown": counts,
+            "note": "Tracks emails sent by SoulSync in the rolling 24h window. Personal Gmail's 500/24h limit is shared across all outgoing mail.",
+        }
 
 
 def check_resend_cooldown(last_sent_ts, cooldown_seconds=None):
@@ -271,6 +354,9 @@ def _send_via_vercel_bridge(db, cfg, clean_to, otp, purpose, recipient_name, sub
             note=f"Mailer relay error: {err_txt[:160]}",
             now_iso=now_iso,
         )
+        if is_gmail_quota_error(err_txt):
+            mark_gmail_quota_exhausted(db)
+            return False, entry, "Email delivery is temporarily paused due to Gmail sending limits. Please try again later."
         return False, entry, "Unable to send verification email right now. Please try again shortly."
     except Exception as err:
         entry = _record_sanitized_log(
@@ -296,13 +382,31 @@ def _send_via_vercel_bridge(db, cfg, clean_to, otp, purpose, recipient_name, sub
     return False, entry, "Unable to send verification email right now."
 
 
-def send_real_otp_email(db, to_email, otp, purpose="verification", recipient_name="Partner"):
+def send_real_otp_email(db, to_email, otp, purpose="verification", recipient_name="Partner", usage_category=None):
     """
     Deliver a real OTP email via Vercel HTTPS bridge (on Render/cloud) or direct Gmail SMTP.
-    Returns (success: bool, outbox_entry: dict, error_msg: str|None).
-    Never stores raw OTP codes in db['email_outbox'] or logs!
+    Enforces global rolling 24h cap (400 default) and records usage per category.
     """
+    allowed_q, q_err, _ = check_email_quota(db)
+    if not allowed_q:
+        now_iso = datetime.utcnow().isoformat() + "Z"
+        entry = _record_sanitized_log(
+            db,
+            to_email=(to_email or "").strip().lower(),
+            purpose=purpose,
+            subject="SoulSync Verification",
+            status="quota_blocked",
+            note=q_err,
+            now_iso=now_iso,
+        )
+        return False, entry, q_err
+
     cfg = get_otp_settings()
+    cat = usage_category or (
+        "registration" if purpose == "verification" else (
+            "forgot_password" if purpose == "password_reset" else purpose
+        )
+    )
     now_iso = datetime.utcnow().isoformat() + "Z"
     clean_to = (to_email or "").strip().lower()
 
@@ -333,15 +437,21 @@ def send_real_otp_email(db, to_email, otp, purpose="verification", recipient_nam
     # Prefer Vercel HTTPS bridge when configured without local SMTP_PASS or when running on Render
     # (Render Free Tier blocks outbound SMTP ports 25, 465, 587).
     if cfg["has_vercel_bridge"] and (not cfg["has_password"] or os.environ.get("RENDER")):
-        return _send_via_vercel_bridge(
+        ok, entry, err = _send_via_vercel_bridge(
             db, cfg, clean_to, otp, purpose, recipient_name, subject, now_iso
         )
+        if ok:
+            record_email_usage(db, cat)
+        return ok, entry, err
 
     if not (cfg["host"] and cfg["user"] and cfg["password"]):
         if cfg["has_vercel_bridge"]:
-            return _send_via_vercel_bridge(
+            ok, entry, err = _send_via_vercel_bridge(
                 db, cfg, clean_to, otp, purpose, recipient_name, subject, now_iso
             )
+            if ok:
+                record_email_usage(db, cat)
+            return ok, entry, err
 
         entry = _record_sanitized_log(
             db,
@@ -393,14 +503,18 @@ def send_real_otp_email(db, to_email, otp, purpose="verification", recipient_nam
             note=f"Delivered via {cfg['host']}:{cfg['port']}",
             now_iso=now_iso,
         )
+        record_email_usage(db, cat)
         print(f"[SoulSync Mailer] Delivered {purpose} email to {mask_email(clean_to)}")
         return True, entry, None
     except Exception as err:
         if cfg["has_vercel_bridge"]:
             print(f"[SoulSync Mailer] Direct SMTP failed ({str(err)[:80]}), falling back to Vercel HTTPS bridge...")
-            return _send_via_vercel_bridge(
+            ok, entry, b_err = _send_via_vercel_bridge(
                 db, cfg, clean_to, otp, purpose, recipient_name, subject, now_iso
             )
+            if ok:
+                record_email_usage(db, cat)
+            return ok, entry, b_err
         safe_err = str(err)
         if cfg["password"]:
             safe_err = safe_err.replace(cfg["password"], "[REDACTED]")
@@ -413,6 +527,9 @@ def send_real_otp_email(db, to_email, otp, purpose="verification", recipient_nam
             note=f"Delivery error: {safe_err[:180]}",
             now_iso=now_iso,
         )
+        if is_gmail_quota_error(safe_err):
+            mark_gmail_quota_exhausted(db)
+            return False, entry, "Email delivery is temporarily paused due to Gmail sending limits. Please try again later."
         print(f"[SoulSync Mailer] Delivery failed for {mask_email(clean_to)}: {safe_err[:120]}")
         return False, entry, "Unable to send verification email right now. Please try again shortly."
 

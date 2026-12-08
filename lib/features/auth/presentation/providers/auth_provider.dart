@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -32,6 +31,7 @@ class SoulSyncUser {
     this.inviteCode,
     this.relationshipStartDate,
     this.isEmailVerified = true,
+    this.profileCompleted = true,
     this.socialProvider,
     this.socialAccount,
     this.socialAccounts = const [],
@@ -46,6 +46,7 @@ class SoulSyncUser {
   final String? inviteCode;
   final DateTime? relationshipStartDate;
   final bool isEmailVerified;
+  final bool profileCompleted;
   final String? socialProvider;
   final String? socialAccount;
   final List<Map<String, dynamic>> socialAccounts;
@@ -62,6 +63,7 @@ class SoulSyncUser {
         'inviteCode': inviteCode,
         'relationshipStartDate': relationshipStartDate?.toIso8601String(),
         'isEmailVerified': isEmailVerified,
+        'profileCompleted': profileCompleted,
         'social_provider': socialProvider,
         'social_account': socialAccount,
         'social_accounts': socialAccounts,
@@ -70,15 +72,18 @@ class SoulSyncUser {
   factory SoulSyncUser.fromJson(Map<String, dynamic> json) => SoulSyncUser(
         id: json['id'] as String? ?? 'u_${const Uuid().v4()}',
         email: json['email'] as String? ?? '',
-        displayName: json['displayName'] as String? ?? json['name'] as String? ?? 'Partner',
-        avatarUrl: json['avatarUrl'] as String?,
+        displayName: json['displayName'] as String? ?? json['name'] as String? ?? '',
+        avatarUrl: json['avatarUrl'] as String? ?? json['avatar_url'] as String?,
         coupleId: json['coupleId'] as String? ?? json['couple_id'] as String?,
         partnerName: json['partnerName'] as String? ?? json['partner'] as String?,
-        inviteCode: json['inviteCode'] as String? ?? json['invite_code'] as String? ?? 'SOUL-8492',
+        inviteCode: json['inviteCode'] as String? ?? json['invite_code'] as String?,
         relationshipStartDate: json['relationshipStartDate'] != null
             ? DateTime.tryParse(json['relationshipStartDate'] as String)
-            : null,
+            : (json['relationship_start_date'] != null
+                ? DateTime.tryParse(json['relationship_start_date'] as String)
+                : null),
         isEmailVerified: json['isEmailVerified'] as bool? ?? json['is_verified'] as bool? ?? false,
+        profileCompleted: json['profileCompleted'] as bool? ?? json['profile_completed'] as bool? ?? true,
         socialProvider: json['social_provider'] as String? ?? json['socialProvider'] as String?,
         socialAccount: json['social_account'] as String? ?? json['socialAccount'] as String?,
         socialAccounts: (json['social_accounts'] as List<dynamic>?)
@@ -95,7 +100,9 @@ class SoulSyncUser {
     String? partnerName,
     String? inviteCode,
     DateTime? relationshipStartDate,
-    bool? isEmailVerified,
+    bool clearCouple = false,
+    bool isEmailVerified = true,
+    bool? profileCompleted,
     String? socialProvider,
     String? socialAccount,
     List<Map<String, dynamic>>? socialAccounts,
@@ -105,11 +112,12 @@ class SoulSyncUser {
       email: email ?? this.email,
       displayName: displayName ?? this.displayName,
       avatarUrl: avatarUrl ?? this.avatarUrl,
-      coupleId: coupleId ?? this.coupleId,
-      partnerName: partnerName ?? this.partnerName,
+      coupleId: clearCouple ? null : (coupleId ?? this.coupleId),
+      partnerName: clearCouple ? null : (partnerName ?? this.partnerName),
       inviteCode: inviteCode ?? this.inviteCode,
-      relationshipStartDate: relationshipStartDate ?? this.relationshipStartDate,
-      isEmailVerified: isEmailVerified ?? this.isEmailVerified,
+      relationshipStartDate: clearCouple ? null : (relationshipStartDate ?? this.relationshipStartDate),
+      isEmailVerified: isEmailVerified,
+      profileCompleted: profileCompleted ?? this.profileCompleted,
       socialProvider: socialProvider ?? this.socialProvider,
       socialAccount: socialAccount ?? this.socialAccount,
       socialAccounts: socialAccounts ?? this.socialAccounts,
@@ -325,6 +333,35 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
     throw Exception(body['error'] ?? 'Google sign-in failed.');
   }
 
+  /// Complete profile & accept Terms for new/incomplete Google users
+  Future<SoulSyncUser> completeProfile({
+    required String displayName,
+    String? avatarUrl,
+    required bool termsAccepted,
+  }) async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/account/complete-profile'),
+          headers: authHeaders(),
+          body: jsonEncode({
+            'display_name': displayName.trim(),
+            if (avatarUrl != null) 'avatar_url': avatarUrl,
+            'terms_accepted': termsAccepted,
+          }),
+        )
+        .timeout(const Duration(seconds: 55));
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200 && body['user'] is Map<String, dynamic>) {
+      final updated = SoulSyncUser.fromJson(body['user'] as Map<String, dynamic>);
+      state = AsyncValue.data(updated);
+      await _saveUserLocally(updated, token: _sessionToken);
+      return updated;
+    }
+    throw Exception(body['error'] ?? 'Could not save profile. Please try again.');
+  }
+
   /// 4C. Link or unlink a social account for the current signed-in user
   Future<SoulSyncUser> updateSocialAccount({
     required String action, // 'connect' or 'disconnect'
@@ -498,24 +535,32 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
   Future<Map<String, dynamic>> connectPartner(String inviteCode) async {
     final user = state.valueOrNull;
     if (user == null) throw Exception('User not authenticated.');
+    final normalized = inviteCode.trim().toUpperCase();
+    if (normalized.isEmpty) {
+      throw Exception('Please enter your partner\'s invitation code.');
+    }
 
-    final res = await http
-        .post(
-          Uri.parse('$apiBaseUrl/api/couple/request'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'user_id': user.id,
-            'email': user.email,
-            'invite_code': inviteCode.trim().toUpperCase(),
-          }),
-        )
-        .timeout(const Duration(seconds: 55));
+    try {
+      final res = await http
+          .post(
+            Uri.parse('$apiBaseUrl/api/couple/request'),
+            headers: authHeaders(),
+            body: jsonEncode({
+              'user_id': user.id,
+              'email': user.email,
+              'invite_code': normalized,
+            }),
+          )
+          .timeout(const Duration(seconds: 55));
 
-    final body = ApiErrorHandler.decodeJsonMap(res);
-    if (res.statusCode == 200 || res.statusCode == 201) {
-      return body;
-    } else {
-      throw Exception(body['error'] ?? 'Failed to send connection request.');
+      final body = ApiErrorHandler.decodeJsonMap(res);
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return body;
+      }
+      throw Exception(body['error'] ?? ApiErrorHandler.serverUnavailableMsg);
+    } catch (e) {
+      if (e is Exception && e.toString().startsWith('Exception: ')) rethrow;
+      throw Exception(ApiErrorHandler.friendlyMessage(e));
     }
   }
 
@@ -632,7 +677,7 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
     throw Exception(body['error'] ?? 'Failed to export personal data.');
   }
 
-  /// 16. Sign out (invalidates backend session & unregisters FCM token)
+  /// 16. Sign out (invalidates backend session, Google Sign-In, & unregisters FCM token)
   Future<void> signOut() async {
     final uid = state.valueOrNull?.id;
     try {
@@ -647,11 +692,192 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
             .timeout(const Duration(seconds: 15));
       }
     } catch (_) {}
+    try {
+      await GoogleSignIn().signOut();
+    } catch (_) {}
     _sessionToken = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_userPrefsKey);
     await prefs.remove(_tokenPrefsKey);
+    await _clearSensitiveLocalCaches(prefs);
     state = const AsyncValue.data(null);
+  }
+
+  Future<void> _clearSensitiveLocalCaches(SharedPreferences prefs) async {
+    for (final k in prefs.getKeys().toList()) {
+      if (k.startsWith('chat_cache_') || k.startsWith('safety_cache_')) {
+        await prefs.remove(k);
+      }
+    }
+  }
+
+  Future<void> _saveUserLocally(SoulSyncUser user, {String? token}) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_userPrefsKey, jsonEncode(user.toJson()));
+    if (token != null) {
+      await prefs.setString(_tokenPrefsKey, token);
+    }
+  }
+
+  /// Sync local user state from /api/couple/status so pairing/unpairing & invite refresh reflect immediately.
+  Future<void> syncFromCoupleStatus(Map<String, dynamic> statusBody) async {
+    final cur = state.valueOrNull;
+    if (cur == null) return;
+    final uMap = statusBody['user'] as Map<String, dynamic>?;
+    final coupleMap = statusBody['couple'] as Map<String, dynamic>?;
+    final partnerMap = statusBody['partner'] as Map<String, dynamic>?;
+    if (uMap == null) return;
+
+    final cid = uMap['couple_id'] as String?;
+    final isPaired = cid != null && cid.isNotEmpty && coupleMap != null;
+    final pName = isPaired
+        ? (partnerMap?['name'] as String? ?? uMap['partner'] as String?)
+        : null;
+    final relStr = isPaired ? (coupleMap['relationship_start_date'] as String?) : null;
+    final newDisplayName = uMap['name'] as String? ?? cur.displayName;
+    final newAvatarUrl = uMap['avatar_url'] as String? ?? cur.avatarUrl;
+    final newInviteCode = uMap['invite_code'] as String? ?? cur.inviteCode;
+    final newCoupleId = isPaired ? cid : null;
+    final newRelDate = relStr != null ? DateTime.tryParse(relStr) : null;
+
+    if (newDisplayName == cur.displayName &&
+        newAvatarUrl == cur.avatarUrl &&
+        newInviteCode == cur.inviteCode &&
+        newCoupleId == cur.coupleId &&
+        pName == cur.partnerName &&
+        newRelDate == cur.relationshipStartDate) {
+      return;
+    }
+
+    final updated = cur.copyWith(
+      displayName: newDisplayName,
+      avatarUrl: newAvatarUrl,
+      inviteCode: newInviteCode,
+      coupleId: newCoupleId,
+      partnerName: pName,
+      relationshipStartDate: newRelDate,
+      clearCouple: !isPaired,
+      isEmailVerified: cur.isEmailVerified,
+    );
+    state = AsyncValue.data(updated);
+    await _saveUserLocally(updated, token: _sessionToken);
+  }
+
+  /// Sync current device timezone offset so partner sees genuine local time.
+  Future<void> syncDeviceTimezone() async {
+    final user = state.valueOrNull;
+    if (user == null) return;
+    try {
+      final now = DateTime.now();
+      await http.post(
+        Uri.parse('$apiBaseUrl/api/account/update-profile'),
+        headers: authHeaders(),
+        body: jsonEncode({
+          'user_id': user.id,
+          'timezone': now.timeZoneName,
+          'timezone_offset_minutes': now.timeZoneOffset.inMinutes,
+        }),
+      ).timeout(const Duration(seconds: 15));
+    } catch (_) {}
+  }
+
+  /// Regenerate invite & QR code (invalidates previous QR code on backend).
+  Future<String> refreshInviteCode() async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/couple/invite-refresh'),
+          headers: authHeaders(),
+          body: jsonEncode({'user_id': user.id}),
+        )
+        .timeout(const Duration(seconds: 55));
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200 && body['invite_code'] is String) {
+      final newCode = body['invite_code'] as String;
+      final updated = user.copyWith(inviteCode: newCode, isEmailVerified: user.isEmailVerified);
+      state = AsyncValue.data(updated);
+      await _saveUserLocally(updated, token: _sessionToken);
+      return newCode;
+    }
+    throw Exception(body['error'] ?? 'Failed to refresh invitation code.');
+  }
+
+  /// Atomic QR pairing with partner.
+  Future<Map<String, dynamic>> connectByQr(String qrData) async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    try {
+      final res = await http
+          .post(
+            Uri.parse('$apiBaseUrl/api/couple/qr-connect'),
+            headers: authHeaders(),
+            body: jsonEncode({'user_id': user.id, 'qr_data': qrData.trim()}),
+          )
+          .timeout(const Duration(seconds: 55));
+      final body = ApiErrorHandler.decodeJsonMap(res);
+      if (res.statusCode == 200) {
+        final couple = body['couple'] as Map<String, dynamic>?;
+        final updated = user.copyWith(
+          coupleId: couple?['id'] as String?,
+          partnerName: body['partner_name'] as String?,
+          isEmailVerified: user.isEmailVerified,
+        );
+        state = AsyncValue.data(updated);
+        await _saveUserLocally(updated, token: _sessionToken);
+        return body;
+      }
+      throw Exception(body['error'] ?? ApiErrorHandler.serverUnavailableMsg);
+    } catch (e) {
+      if (e is Exception && e.toString().startsWith('Exception: ')) rethrow;
+      throw Exception(ApiErrorHandler.friendlyMessage(e));
+    }
+  }
+
+  /// Set relationship start date on backend & sync locally.
+  Future<void> setRelationshipStartDate(DateTime date) async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final dateStr =
+        '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/couple/relationship-date'),
+          headers: authHeaders(),
+          body: jsonEncode({'user_id': user.id, 'relationship_start_date': dateStr}),
+        )
+        .timeout(const Duration(seconds: 55));
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200) {
+      final updated = user.copyWith(relationshipStartDate: date, isEmailVerified: user.isEmailVerified);
+      state = AsyncValue.data(updated);
+      await _saveUserLocally(updated, token: _sessionToken);
+      return;
+    }
+    throw Exception(body['error'] ?? 'Failed to save relationship start date.');
+  }
+
+  /// Disconnect / unpair partner cleanly.
+  Future<void> disconnectPartner() async {
+    final user = state.valueOrNull;
+    if (user == null) throw Exception('User not authenticated.');
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/couple/disconnect'),
+          headers: authHeaders(),
+          body: jsonEncode({'user_id': user.id}),
+        )
+        .timeout(const Duration(seconds: 55));
+    final body = ApiErrorHandler.decodeJsonMap(res);
+    if (res.statusCode == 200) {
+      final updated = user.copyWith(clearCouple: true, isEmailVerified: user.isEmailVerified);
+      state = AsyncValue.data(updated);
+      await _saveUserLocally(updated, token: _sessionToken);
+      final prefs = await SharedPreferences.getInstance();
+      await _clearSensitiveLocalCaches(prefs);
+      return;
+    }
+    throw Exception(body['error'] ?? 'Failed to disconnect partner.');
   }
 
   /// 17. Delete Account Permanently (deletes user in PostgreSQL + clears local session)
@@ -673,6 +899,7 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_userPrefsKey);
     await prefs.remove(_tokenPrefsKey);
+    await _clearSensitiveLocalCaches(prefs);
     state = const AsyncValue.data(null);
   }
 }

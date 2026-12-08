@@ -8,6 +8,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../../core/services/app_config_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../data/music_repository.dart';
 import '../../domain/models/music_models.dart';
@@ -21,7 +22,7 @@ class ListenTogetherScreen extends ConsumerStatefulWidget {
 }
 
 class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+    with WidgetsBindingObserver, TickerProviderStateMixin {
   final MusicRepository _repo = MusicRepository();
   final TextEditingController _searchCtrl = TextEditingController();
 
@@ -92,6 +93,7 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
   @override
   void initState() {
     super.initState();
+    AppConfigService.instance.sync();
     WidgetsBinding.instance.addObserver(this);
 
     _heartAnimCtrl = AnimationController(
@@ -126,6 +128,7 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
     _syncTickTimer?.cancel();
     _pollFallbackTimer?.cancel();
     _heartbeatTimer?.cancel();
+    _sseReconnectTimer?.cancel();
     _sseSub?.cancel();
     _sseClient?.close();
     _ytSub?.cancel();
@@ -1516,10 +1519,12 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
               borderRadius: BorderRadius.circular(20),
               border: Border.all(color: context.ssBorder, width: 1.2),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Choose Listening Mode', style: AppTypography.titleLarge),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Choose Listening Mode', style: AppTypography.titleLarge),
                 const SizedBox(height: 12),
                 RadioListTile<String>(
                   value: 'together',
@@ -1564,6 +1569,7 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
                   ),
                 ),
               ],
+            ),
             ),
           ),
           const SizedBox(height: 16),

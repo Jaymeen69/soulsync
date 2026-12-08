@@ -86,10 +86,20 @@ def _log_safety_error(db, source, message, save_fn):
     save_fn(db)
 
 
-def verify_user_and_couple(db, user_id, couple_id=None):
-    """Server-authoritative identity & couple binding check."""
+def verify_user_and_couple(db, user_id, couple_id=None, handler=None):
+    """Server-authoritative identity, session token & couple binding check."""
     if not user_id:
         return False, None, None, "Unauthorized: user_id is required."
+    if handler is not None:
+        auth_hdr = (handler.headers.get("Authorization") or "").strip()
+        if not auth_hdr.lower().startswith("bearer "):
+            return False, None, None, "Unauthorized: Bearer session token is required."
+        tok = auth_hdr[7:].strip()
+        sess = db.get("user_sessions", {}).get(tok)
+        if not sess or not sess.get("is_active", False):
+            return False, None, None, "Unauthorized: Invalid or expired session."
+        if sess.get("user_id") != user_id:
+            return False, None, None, "Forbidden: Session user mismatch."
     user = next((u for u in db.get("users", []) if u.get("id") == user_id), None)
     if not user:
         return False, None, None, "Unauthorized: User account not found."
@@ -473,7 +483,7 @@ def handle_safety_get(handler, path, query, load_db_fn, save_db_fn, verify_admin
     if path == "/api/safety/state":
         user_id = query.get("user_id", [""])[0]
         couple_id = query.get("couple_id", [""])[0]
-        ok, user, couple, err = verify_user_and_couple(db, user_id, couple_id or None)
+        ok, user, couple, err = verify_user_and_couple(db, user_id, couple_id or None, handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -491,7 +501,7 @@ def handle_safety_get(handler, path, query, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/history":
         user_id = query.get("user_id", [""])[0]
-        ok, user, couple, err = verify_user_and_couple(db, user_id)
+        ok, user, couple, err = verify_user_and_couple(db, user_id, handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -504,7 +514,7 @@ def handle_safety_get(handler, path, query, load_db_fn, save_db_fn, verify_admin
     if path == "/api/safety/stream":
         user_id = query.get("user_id", [""])[0]
         couple_id = query.get("couple_id", [""])[0]
-        ok, user, couple, err = verify_user_and_couple(db, user_id, couple_id or None)
+        ok, user, couple, err = verify_user_and_couple(db, user_id, couple_id or None, handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -563,6 +573,8 @@ def handle_safety_get(handler, path, query, load_db_fn, save_db_fn, verify_admin
                 "total_journeys": metrics.get("total_journeys", 0),
                 "total_alerts": metrics.get("total_alerts", 0),
                 "total_sos": metrics.get("total_sos", 0),
+                "safe_zone_notifications": metrics.get("safe_zone_notifications", 0),
+                "failed_location_updates": metrics.get("failed_location_updates", 0),
                 "route_requests": metrics.get("route_requests", 0),
             },
             "services": {
@@ -585,7 +597,7 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/consent":
         user_id = data.get("user_id")
-        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"))
+        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"), handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -702,7 +714,7 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/location":
         user_id = data.get("user_id")
-        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"))
+        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"), handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -789,6 +801,52 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
                 "is_live": True,
             }
             db_fresh["safety_metrics"]["total_updates"] = db_fresh["safety_metrics"].get("total_updates", 0) + 1
+
+            # Evaluate Safe Zone entry/exit with hysteresis buffer to prevent boundary jitter spam
+            zones = db_fresh["safety_safe_zones"].get(user_id, [])
+            partner = get_partner_user(db_fresh, user, couple)
+            if zones and acc <= 60.0:
+                hyst_m = max(20.0, acc * 0.5)
+                for z in zones:
+                    if not z.get("enabled", True):
+                        continue
+                    dist_m = haversine_meters(lat, lng, float(z.get("lat", 0)), float(z.get("lng", 0)))
+                    rad_m = float(z.get("radius_m", 150))
+                    was_inside = z.get("is_inside")
+                    if was_inside is None:
+                        z["is_inside"] = dist_m <= rad_m
+                        continue
+                    if not was_inside and dist_m <= max(10.0, rad_m - hyst_m * 0.25):
+                        z["is_inside"] = True
+                        db_fresh["safety_metrics"]["safe_zone_notifications"] = db_fresh["safety_metrics"].get("safe_zone_notifications", 0) + 1
+                        db_fresh["safety_history"].setdefault(user_id, []).insert(0, {
+                            "type": "safe_zone_enter",
+                            "zone_name": z.get("name", "Safe Zone"),
+                            "timestamp": now_iso,
+                            "accuracy_m": round(acc, 1),
+                        })
+                        if partner:
+                            _push_partner_notification(
+                                db_fresh, partner["id"], "safe_zone",
+                                f"Arrived at {z.get('name', 'Safe Zone')}",
+                                f"{user.get('name', 'Partner')} entered {z.get('name', 'Safe Zone')}.",
+                            )
+                    elif was_inside and dist_m >= rad_m + hyst_m:
+                        z["is_inside"] = False
+                        db_fresh["safety_metrics"]["safe_zone_notifications"] = db_fresh["safety_metrics"].get("safe_zone_notifications", 0) + 1
+                        db_fresh["safety_history"].setdefault(user_id, []).insert(0, {
+                            "type": "safe_zone_exit",
+                            "zone_name": z.get("name", "Safe Zone"),
+                            "timestamp": now_iso,
+                            "accuracy_m": round(acc, 1),
+                        })
+                        if partner:
+                            _push_partner_notification(
+                                db_fresh, partner["id"], "safe_zone",
+                                f"Left {z.get('name', 'Safe Zone')}",
+                                f"{user.get('name', 'Partner')} left {z.get('name', 'Safe Zone')}.",
+                            )
+
             save_db_fn(db_fresh)
             broadcast_safety_update(cid, "location_updated", {"user_id": user_id})
 
@@ -798,7 +856,7 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/agreement":
         user_id = data.get("user_id")
-        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"))
+        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"), handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -909,7 +967,7 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/alert":
         user_id = data.get("user_id")
-        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"))
+        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"), handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -953,7 +1011,7 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/safe-zones":
         user_id = data.get("user_id")
-        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"))
+        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"), handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -968,15 +1026,37 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
             ensure_safety_db(db_fresh)
             zones = db_fresh["safety_safe_zones"].setdefault(user_id, [])
             if op == "create":
+                try:
+                    zlat = float(data["lat"])
+                    zlng = float(data["lng"])
+                    assert -90.0 <= zlat <= 90.0 and -180.0 <= zlng <= 180.0
+                except Exception:
+                    handler._set_headers(400)
+                    handler.wfile.write(json.dumps({"error": "Valid latitude and longitude are required."}).encode("utf-8"))
+                    return True
                 z = {
                     "id": f"zone_{now_ms}",
-                    "name": (data.get("name") or "Home").strip(),
-                    "lat": float(data.get("lat", 0)),
-                    "lng": float(data.get("lng", 0)),
+                    "name": (data.get("name") or "Home").strip()[:50],
+                    "lat": zlat,
+                    "lng": zlng,
                     "radius_m": max(50, min(2000, int(data.get("radius_m", 150)))),
-                    "enabled": True,
+                    "enabled": bool(data.get("enabled", True)),
+                    "is_inside": None,
                 }
                 zones.append(z)
+            elif op == "edit":
+                zid = data.get("zone_id")
+                target_z = next((z for z in zones if z.get("id") == zid), None)
+                if not target_z:
+                    handler._set_headers(404)
+                    handler.wfile.write(json.dumps({"error": "Safe Zone not found."}).encode("utf-8"))
+                    return True
+                if "name" in data and str(data["name"]).strip():
+                    target_z["name"] = str(data["name"]).strip()[:50]
+                if "radius_m" in data:
+                    target_z["radius_m"] = max(50, min(2000, int(data["radius_m"])))
+                if "enabled" in data:
+                    target_z["enabled"] = bool(data["enabled"])
             elif op == "delete":
                 zid = data.get("zone_id")
                 db_fresh["safety_safe_zones"][user_id] = [z for z in zones if z.get("id") != zid]
@@ -1000,7 +1080,7 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/journey":
         user_id = data.get("user_id")
-        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"))
+        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"), handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -1067,7 +1147,7 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/sos":
         user_id = data.get("user_id")
-        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"))
+        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"), handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))
@@ -1126,7 +1206,7 @@ def handle_safety_post(handler, path, data, load_db_fn, save_db_fn, verify_admin
 
     if path == "/api/safety/notif-prefs":
         user_id = data.get("user_id")
-        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"))
+        ok, user, couple, err = verify_user_and_couple(db, user_id, data.get("couple_id"), handler=handler)
         if not ok:
             handler._set_headers(403)
             handler.wfile.write(json.dumps({"error": err}).encode("utf-8"))

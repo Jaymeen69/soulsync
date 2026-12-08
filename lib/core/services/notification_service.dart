@@ -25,6 +25,18 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
   static String? _lastRegisteredUserId;
+  static void Function(String route)? onNavigateRoute;
+
+  static void _handleNotificationData(Map<String, dynamic> data) {
+    final type = (data['type'] ?? '').toString();
+    if (type == 'chat_message' ||
+        type == 'incoming_call' ||
+        type == 'missed_call') {
+      onNavigateRoute?.call('/chat');
+    } else if (type == 'safety_alert' || type == 'sos') {
+      onNavigateRoute?.call('/safety');
+    }
+  }
 
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
     'soulsync_alerts',
@@ -80,8 +92,18 @@ class NotificationService {
               priority: Priority.high,
             ),
           ),
+          payload: jsonEncode(msg.data),
         );
       });
+
+      FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage msg) {
+        _handleNotificationData(msg.data);
+      });
+
+      final initialMsg = await fcm.getInitialMessage();
+      if (initialMsg != null) {
+        _handleNotificationData(initialMsg.data);
+      }
     } catch (e) {
       debugPrint('[SoulSync FCM] Setup skipped: $e');
     }

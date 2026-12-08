@@ -1,13 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:record/record.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../../core/services/app_config_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/models/chat_message.dart';
+import 'call_screen.dart';
 
 class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({super.key});
@@ -20,28 +31,98 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final TextEditingController _searchCtrl = TextEditingController();
+  final ImagePicker _imagePicker = ImagePicker();
+  final AudioRecorder _audioRecorder = AudioRecorder();
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  final Uuid _uuid = const Uuid();
 
   List<ChatMessage> _messages = [];
   bool _isLoading = false;
+  bool _isLoadingMore = false;
+  bool _hasMore = false;
   bool _isSending = false;
   bool _isSearching = false;
   String _searchQuery = '';
   ChatMessage? _replyingTo;
+  ChatMessage? _editingMsg;
   bool _partnerTyping = false;
+  bool _partnerOnline = false;
+  String _partnerLastSeen = '';
+  int _unreadCount = 0;
   Timer? _pollingTimer;
+  Timer? _typingDebounce;
 
-  static const List<String> _quickEmojis = ['❤️', '🥰', '😘', '🔥', '✨', '🌹', '🫂', '🥺'];
+  // Voice recording & playback state
+  bool _isRecording = false;
+  int _recordingSeconds = 0;
+  Timer? _recordTimer;
+  String? _recordedFilePath;
+  String? _playingMsgId;
+  bool _isAudioPlaying = false;
+  Duration _audioPos = Duration.zero;
+  Duration _audioDur = Duration.zero;
+  StreamSubscription<PlayerState>? _playerStateSub;
+  StreamSubscription<Duration>? _playerPosSub;
+  StreamSubscription<Duration?>? _playerDurSub;
+
+  // Upload progress & cancel
+  bool _isUploadingMedia = false;
+  bool _uploadCancelled = false;
+  double _uploadProgress = 0.0;
+
+  // Incoming call banner
+  Map<String, dynamic>? _incomingCall;
+
+  static const List<String> _quickEmojis = [
+    '❤️',
+    '🥰',
+    '😘',
+    '🔥',
+    '✨',
+    '🌹',
+    '🫂',
+    '🥺',
+  ];
 
   @override
   void initState() {
     super.initState();
-    _fetchMessages();
+    AppConfigService.instance.sync();
+    _initAudioListeners();
+    _loadCachedMessages().then((_) => _fetchMessages());
     _startPolling();
+  }
+
+  void _initAudioListeners() {
+    _playerStateSub = _audioPlayer.playerStateStream.listen((st) {
+      if (!mounted) return;
+      final completed = st.processingState == ProcessingState.completed;
+      setState(() {
+        _isAudioPlaying = st.playing && !completed;
+        if (completed) {
+          _audioPos = Duration.zero;
+          _playingMsgId = null;
+        }
+      });
+    });
+    _playerPosSub = _audioPlayer.positionStream.listen((pos) {
+      if (mounted) setState(() => _audioPos = pos);
+    });
+    _playerDurSub = _audioPlayer.durationStream.listen((dur) {
+      if (mounted && dur != null) setState(() => _audioDur = dur);
+    });
   }
 
   @override
   void dispose() {
     _pollingTimer?.cancel();
+    _typingDebounce?.cancel();
+    _recordTimer?.cancel();
+    _playerStateSub?.cancel();
+    _playerPosSub?.cancel();
+    _playerDurSub?.cancel();
+    _audioPlayer.dispose();
+    _audioRecorder.dispose();
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
@@ -49,46 +130,104 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   void _startPolling() {
-    _pollingTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _pollingTimer = Timer.periodic(const Duration(milliseconds: 2800), (_) {
       _fetchMessages(isBackground: true);
+      _pollActiveCall();
     });
+  }
+
+  Future<void> _loadCachedMessages() async {
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('chat_cache_${user.coupleId}');
+      if (raw != null && mounted) {
+        final list = (jsonDecode(raw) as List<dynamic>)
+            .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
+            .toList();
+        if (list.isNotEmpty) {
+          setState(() => _messages = list);
+          _scrollToBottom();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveCachedMessages(String coupleId, List<ChatMessage> msgs) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final toCache = msgs.length > 60 ? msgs.sublist(msgs.length - 60) : msgs;
+      await prefs.setString(
+        'chat_cache_$coupleId',
+        jsonEncode(toCache.map((m) => m.toJson()).toList()),
+      );
+    } catch (_) {}
   }
 
   Future<void> _fetchMessages({bool isBackground = false}) async {
     final user = ref.read(currentUserProvider);
-    if (user == null) return;
-    final coupleId = user.coupleId ?? 'c_u5_u4';
+    if (user == null || !user.isConnectedToPartner) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+    final coupleId = user.coupleId!;
+    if (!isBackground && _messages.isEmpty) setState(() => _isLoading = true);
 
-    if (!isBackground) setState(() => _isLoading = true);
     try {
-      final queryParam = _searchQuery.isNotEmpty ? '&query=${Uri.encodeComponent(_searchQuery)}' : '';
-      final res = await http.get(
-        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/messages?couple_id=$coupleId$queryParam'),
-      ).timeout(const Duration(seconds: 25));
+      final qParam = _searchQuery.isNotEmpty
+          ? '&query=${Uri.encodeComponent(_searchQuery)}'
+          : '';
+      final res = await http
+          .get(
+            Uri.parse(
+              '${AuthNotifier.apiBaseUrl}/api/chat/messages?couple_id=${Uri.encodeComponent(coupleId)}&limit=50$qParam',
+            ),
+            headers: AuthNotifier.authHeaders(),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final rawList = data['messages'] as List<dynamic>? ?? [];
-        final parsed = rawList.map((m) => ChatMessage.fromJson(m as Map<String, dynamic>)).toList();
+        final serverMsgs = rawList
+            .map((m) => ChatMessage.fromJson(m as Map<String, dynamic>))
+            .toList();
+        final failedLocal = _messages.where((m) => m.isFailed).toList();
+        final merged = [...serverMsgs, ...failedLocal];
+
         if (mounted) {
+          final hadNew = serverMsgs.length > _messages.where((m) => !m.isFailed).length;
           setState(() {
-            _messages = parsed;
+            _messages = merged;
+            _hasMore = data['has_more'] == true;
+            _unreadCount = (data['unread_count'] as num?)?.toInt() ?? 0;
           });
-          if (!isBackground) {
+          if (!isBackground || hadNew) {
             _scrollToBottom();
+            _markRead(coupleId);
+          }
+          if (_searchQuery.isEmpty) {
+            await _saveCachedMessages(coupleId, serverMsgs);
           }
         }
       }
 
-      // Check partner status
-      final statusRes = await http.get(
-        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/status?couple_id=$coupleId&user_id=${user.id}'),
-      ).timeout(const Duration(seconds: 25));
+      final statusRes = await http
+          .get(
+            Uri.parse(
+              '${AuthNotifier.apiBaseUrl}/api/chat/status?couple_id=${Uri.encodeComponent(coupleId)}',
+            ),
+            headers: AuthNotifier.authHeaders(),
+          )
+          .timeout(const Duration(seconds: 15));
       if (statusRes.statusCode == 200) {
         final stData = jsonDecode(statusRes.body) as Map<String, dynamic>;
         if (mounted) {
           setState(() {
             _partnerTyping = stData['partner_typing'] == true;
+            _partnerOnline = stData['partner_online'] == true;
+            _partnerLastSeen = (stData['partner_last_seen'] as String?) ?? '';
           });
         }
       }
@@ -98,186 +237,662 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
+  Future<void> _loadOlderMessages() async {
+    if (_isLoadingMore || !_hasMore || _messages.isEmpty) return;
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) return;
+    final oldest = _messages.firstWhere(
+      (m) => !m.isFailed,
+      orElse: () => _messages.first,
+    );
+    setState(() => _isLoadingMore = true);
+    try {
+      final res = await http
+          .get(
+            Uri.parse(
+              '${AuthNotifier.apiBaseUrl}/api/chat/messages?couple_id=${Uri.encodeComponent(user.coupleId!)}&limit=40&before=${Uri.encodeComponent(oldest.id)}',
+            ),
+            headers: AuthNotifier.authHeaders(),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (res.statusCode == 200 && mounted) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final older = (data['messages'] as List<dynamic>? ?? [])
+            .map((m) => ChatMessage.fromJson(m as Map<String, dynamic>))
+            .toList();
+        final existingIds = _messages.map((m) => m.id).toSet();
+        final uniqueOlder = older.where((m) => !existingIds.contains(m.id)).toList();
+        setState(() {
+          _messages = [...uniqueOlder, ..._messages];
+          _hasMore = data['has_more'] == true;
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingMore = false);
+    }
+  }
+
+  Future<void> _markRead(String coupleId) async {
+    try {
+      await http.post(
+        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/read'),
+        headers: AuthNotifier.authHeaders(),
+        body: jsonEncode({'couple_id': coupleId}),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _pollActiveCall() async {
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) return;
+    try {
+      final res = await http
+          .get(
+            Uri.parse(
+              '${AuthNotifier.apiBaseUrl}/api/calls/active?couple_id=${Uri.encodeComponent(user.coupleId!)}',
+            ),
+            headers: AuthNotifier.authHeaders(),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200 && mounted) {
+        final call = jsonDecode(res.body)['call'] as Map<String, dynamic>?;
+        final isIncomingRinging = call != null &&
+            call['status'] == 'ringing' &&
+            call['caller_id'] != user.id;
+        setState(() => _incomingCall = isIncomingRinging ? call : null);
+      }
+    } catch (_) {}
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
           _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 250),
+          duration: const Duration(milliseconds: 240),
           curve: Curves.easeOut,
         );
       }
     });
   }
 
-  Future<void> _sendMessage({String? mediaType, String? mediaUrl, String? voiceDuration}) async {
-    final text = _msgCtrl.text.trim();
-    if (text.isEmpty && mediaUrl == null && voiceDuration == null) return;
-
+  void _onComposerChanged(String val) {
     final user = ref.read(currentUserProvider);
-    if (user == null) return;
-    final coupleId = user.coupleId ?? 'c_u5_u4';
+    if (user == null || !user.isConnectedToPartner) return;
+    _typingDebounce?.cancel();
+    _sendTyping(user.coupleId!, val.trim().isNotEmpty);
+    _typingDebounce = Timer(const Duration(seconds: 3), () {
+      _sendTyping(user.coupleId!, false);
+    });
+  }
 
-    setState(() => _isSending = true);
-    _msgCtrl.clear();
+  Future<void> _sendTyping(String coupleId, bool isTyping) async {
+    try {
+      await http.post(
+        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/typing'),
+        headers: AuthNotifier.authHeaders(),
+        body: jsonEncode({'couple_id': coupleId, 'is_typing': isTyping}),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _sendMessage({
+    String? overrideContent,
+    String mediaType = 'text',
+    String? mediaUrl,
+    String? voiceDuration,
+    ChatMessage? retryTarget,
+  }) async {
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) return;
+    final coupleId = user.coupleId!;
+
+    if (_editingMsg != null) {
+      await _submitEditMessage();
+      return;
+    }
+
+    final text = (overrideContent ?? _msgCtrl.text).trim();
+    if (text.isEmpty && mediaUrl == null) return;
+
+    if (retryTarget == null && overrideContent == null) _msgCtrl.clear();
     HapticFeedback.lightImpact();
 
+    final clientMsgId = retryTarget?.clientMsgId ?? _uuid.v4();
+    final optimistic = retryTarget?.copyWith(isSending: true, isFailed: false) ??
+        ChatMessage(
+          id: 'local_$clientMsgId',
+          clientMsgId: clientMsgId,
+          coupleId: coupleId,
+          senderId: user.id,
+          senderName: user.displayName,
+          content: text,
+          mediaType: mediaType,
+          mediaUrl: mediaUrl,
+          voiceDuration: voiceDuration,
+          replyToId: _replyingTo?.id,
+          replyPreview: _replyingTo != null
+              ? '${_replyingTo!.senderName}: ${_replyingTo!.content}'
+              : null,
+          isSending: true,
+          delivered: false,
+          createdAt: DateTime.now(),
+        );
+
+    setState(() {
+      _isSending = true;
+      if (retryTarget != null) {
+        final idx = _messages.indexWhere((m) => m.id == retryTarget.id);
+        if (idx != -1) _messages[idx] = optimistic;
+      } else {
+        _messages.add(optimistic);
+      }
+      _replyingTo = null;
+    });
+    _scrollToBottom();
+    _sendTyping(coupleId, false);
+
     try {
-      final body = {
-        'couple_id': coupleId,
-        'sender_id': user.id,
-        'sender_name': user.displayName,
-        'content': text.isNotEmpty ? text : (mediaType == 'voice' ? 'Voice Whisper 🎙️' : 'Photo 📸'),
-        'media_type': mediaType ?? 'text',
-        'media_url': mediaUrl,
-        'voice_duration': voiceDuration,
-        'reply_to_id': _replyingTo?.id,
-        'reply_preview': _replyingTo != null ? '${_replyingTo!.senderName}: ${_replyingTo!.content}' : null,
-      };
+      final res = await http
+          .post(
+            Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/messages'),
+            headers: AuthNotifier.authHeaders(),
+            body: jsonEncode({
+              'couple_id': coupleId,
+              'client_msg_id': clientMsgId,
+              'content': optimistic.content,
+              'media_type': optimistic.mediaType,
+              'media_url': optimistic.mediaUrl,
+              'voice_duration': optimistic.voiceDuration,
+              'reply_to_id': optimistic.replyToId,
+              'reply_preview': optimistic.replyPreview,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
 
-      final res = await http.post(
-        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/messages'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(body),
-      );
-
-      if (res.statusCode == 201) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-        final newMsg = ChatMessage.fromJson(data['message'] as Map<String, dynamic>);
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        final serverMsg =
+            ChatMessage.fromJson(jsonDecode(res.body)['message'] as Map<String, dynamic>);
         if (mounted) {
           setState(() {
-            _messages.add(newMsg);
-            _replyingTo = null;
+            final idx = _messages.indexWhere((m) => m.id == optimistic.id);
+            if (idx != -1) _messages[idx] = serverMsg;
           });
-          _scrollToBottom();
         }
+      } else {
+        _markLocalFailed(optimistic.id);
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to send message: $e')),
-        );
-      }
+    } catch (_) {
+      _markLocalFailed(optimistic.id);
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
   }
 
-  Future<void> _toggleReaction(ChatMessage msg, String emoji) async {
-    final user = ref.read(currentUserProvider);
-    if (user == null) return;
-    HapticFeedback.selectionClick();
+  void _markLocalFailed(String localId) {
+    if (!mounted) return;
+    setState(() {
+      final idx = _messages.indexWhere((m) => m.id == localId);
+      if (idx != -1) {
+        _messages[idx] = _messages[idx].copyWith(
+          isSending: false,
+          isFailed: true,
+          delivered: false,
+        );
+      }
+    });
+  }
+
+  Future<void> _submitEditMessage() async {
+    final target = _editingMsg;
+    final newText = _msgCtrl.text.trim();
+    if (target == null || newText.isEmpty) return;
+    _msgCtrl.clear();
+    setState(() => _editingMsg = null);
 
     try {
       final res = await http.post(
-        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/reactions'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'message_id': msg.id,
-          'user_id': user.id,
-          'emoji': emoji,
-        }),
+        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/edit'),
+        headers: AuthNotifier.authHeaders(),
+        body: jsonEncode({'message_id': target.id, 'content': newText}),
       );
-      if (res.statusCode == 200) {
-        _fetchMessages(isBackground: true);
+      if (res.statusCode == 200 && mounted) {
+        final updated =
+            ChatMessage.fromJson(jsonDecode(res.body)['message'] as Map<String, dynamic>);
+        setState(() {
+          final idx = _messages.indexWhere((m) => m.id == target.id);
+          if (idx != -1) _messages[idx] = updated;
+        });
       }
     } catch (_) {}
   }
 
-  void _showMediaAttachmentSheet() {
+  Future<void> _pickAndSendImages({required bool fromCamera}) async {
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) return;
+
+    if (fromCamera) {
+      final cam = await Permission.camera.request();
+      if (!cam.isGranted) {
+        _showSnack('Camera permission denied. Enable it in Settings to take photos.');
+        return;
+      }
+      final file = await _imagePicker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 78,
+      );
+      if (file != null && mounted) await _previewAndUploadImages([file]);
+    } else {
+      final files = await _imagePicker.pickMultiImage(
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 78,
+      );
+      if (files.isNotEmpty && mounted) await _previewAndUploadImages(files.take(5).toList());
+    }
+  }
+
+  Future<void> _previewAndUploadImages(List<XFile> files) async {
+    final captionCtrl = TextEditingController();
+    final confirm = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.ssSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          20,
+          20,
+          MediaQuery.of(ctx).viewInsets.bottom + 20,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              files.length == 1
+                  ? 'Preview Photo'
+                  : 'Preview ${files.length} Photos',
+              style: AppTypography.headlineSmall.copyWith(color: ctx.ssTextPrimary),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 190,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: files.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (_, i) => ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Image.file(File(files[i].path), fit: BoxFit.cover, width: 190),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: captionCtrl,
+              decoration: const InputDecoration(
+                hintText: 'Add an optional caption...',
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    icon: const Icon(Icons.send_rounded, size: 18),
+                    label: const Text('Send'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirm != true || !mounted) {
+      captionCtrl.dispose();
+      return;
+    }
+
+    final caption = captionCtrl.text.trim();
+    captionCtrl.dispose();
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) return;
+
+    setState(() {
+      _isUploadingMedia = true;
+      _uploadCancelled = false;
+      _uploadProgress = 0.1;
+    });
+
+    for (int i = 0; i < files.length; i++) {
+      if (_uploadCancelled) break;
+      try {
+        final bytes = await File(files[i].path).readAsBytes();
+        if (bytes.length > 650 * 1024) {
+          _showSnack('Photo ${i + 1} exceeds 650 KB limit after compression.');
+          continue;
+        }
+        if (mounted) {
+          setState(() => _uploadProgress = (i + 0.5) / files.length);
+        }
+        final res = await http
+            .post(
+              Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/upload-media'),
+              headers: AuthNotifier.authHeaders(),
+              body: jsonEncode({
+                'couple_id': user.coupleId,
+                'media_type': 'image',
+                'mime_type': 'image/jpeg',
+                'data_base64': base64Encode(bytes),
+              }),
+            )
+            .timeout(const Duration(seconds: 35));
+        if (_uploadCancelled) break;
+        if (res.statusCode == 201) {
+          final mediaUrl = jsonDecode(res.body)['media_url'] as String;
+          await _sendMessage(
+            overrideContent: i == 0 && caption.isNotEmpty ? caption : '',
+            mediaType: 'image',
+            mediaUrl: mediaUrl,
+          );
+        } else {
+          final err = jsonDecode(res.body)['error'] ?? 'Upload failed.';
+          _showRetrySnack(err.toString(), () => _previewAndUploadImages([files[i]]));
+        }
+      } catch (_) {
+        _showRetrySnack('Failed to upload photo ${i + 1}.', () => _previewAndUploadImages([files[i]]));
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        _isUploadingMedia = false;
+        _uploadProgress = 0;
+      });
+    }
+  }
+
+  Future<void> _toggleVoiceRecording() async {
+    if (_isRecording) {
+      await _stopRecording(sendNow: false);
+      return;
+    }
+    final mic = await Permission.microphone.request();
+    if (!mic.isGranted) {
+      _showSnack('Microphone permission is required to record voice notes.');
+      return;
+    }
+    try {
+      final dir = await getTemporaryDirectory();
+      final outPath =
+          '${dir.path}/soulsync_voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _audioRecorder.start(
+        const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000, sampleRate: 22050),
+        path: outPath,
+      );
+      setState(() {
+        _isRecording = true;
+        _recordingSeconds = 0;
+        _recordedFilePath = outPath;
+      });
+      _recordTimer?.cancel();
+      _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() => _recordingSeconds++);
+        if (_recordingSeconds >= 120) {
+          _stopRecording(sendNow: false);
+        }
+      });
+    } catch (e) {
+      _showSnack('Could not start recording: $e');
+    }
+  }
+
+  Future<void> _stopRecording({bool sendNow = false}) async {
+    _recordTimer?.cancel();
+    String? path;
+    try {
+      path = await _audioRecorder.stop();
+    } catch (_) {}
+    final durSec = _recordingSeconds;
+    if (mounted) setState(() => _isRecording = false);
+    path ??= _recordedFilePath;
+    if (path == null || durSec < 1) {
+      _recordedFilePath = null;
+      return;
+    }
+    if (sendNow) {
+      await _uploadAndSendVoice(path, durSec);
+    } else if (mounted) {
+      await _showVoicePreviewDialog(path, durSec);
+    }
+  }
+
+  Future<void> _cancelRecording() async {
+    _recordTimer?.cancel();
+    try {
+      await _audioRecorder.stop();
+    } catch (_) {}
+    if (_recordedFilePath != null) {
+      try {
+        await File(_recordedFilePath!).delete();
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _isRecording = false;
+        _recordingSeconds = 0;
+        _recordedFilePath = null;
+      });
+    }
+  }
+
+  Future<void> _showVoicePreviewDialog(String filePath, int durSec) async {
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Send Voice Message?'),
+        content: Text('Recorded duration: ${_formatSeconds(durSec)}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Discard'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.send_rounded, size: 18),
+            label: const Text('Send Voice'),
+          ),
+        ],
+      ),
+    );
+    if (send == true) {
+      await _uploadAndSendVoice(filePath, durSec);
+    }
+  }
+
+  Future<void> _uploadAndSendVoice(String filePath, int durSec) async {
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) return;
+    setState(() {
+      _isUploadingMedia = true;
+      _uploadCancelled = false;
+      _uploadProgress = 0.35;
+    });
+    try {
+      final bytes = await File(filePath).readAsBytes();
+      if (bytes.length > 1536 * 1024) {
+        _showSnack('Voice note exceeds 1.5 MB limit.');
+        return;
+      }
+      final res = await http
+          .post(
+            Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/upload-media'),
+            headers: AuthNotifier.authHeaders(),
+            body: jsonEncode({
+              'couple_id': user.coupleId,
+              'media_type': 'voice',
+              'mime_type': 'audio/m4a',
+              'data_base64': base64Encode(bytes),
+            }),
+          )
+          .timeout(const Duration(seconds: 35));
+      if (res.statusCode == 201 && !_uploadCancelled) {
+        final mediaUrl = jsonDecode(res.body)['media_url'] as String;
+        await _sendMessage(
+          overrideContent: 'Voice message (${_formatSeconds(durSec)})',
+          mediaType: 'voice',
+          mediaUrl: mediaUrl,
+          voiceDuration: _formatSeconds(durSec),
+        );
+      } else {
+        _showRetrySnack('Voice upload failed.', () => _uploadAndSendVoice(filePath, durSec));
+      }
+    } catch (_) {
+      _showRetrySnack('Unable to upload voice note.', () => _uploadAndSendVoice(filePath, durSec));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isUploadingMedia = false;
+          _uploadProgress = 0;
+        });
+      }
+    }
+  }
+
+  Future<void> _playOrPauseVoice(ChatMessage msg) async {
+    final token = AuthNotifier.authHeaders()['Authorization']?.replaceFirst('Bearer ', '');
+    final url = msg.resolvedMediaUrl(AuthNotifier.apiBaseUrl, token);
+    if (url == null) {
+      _showSnack('Audio clip unavailable.');
+      return;
+    }
+    try {
+      if (_playingMsgId == msg.id) {
+        if (_isAudioPlaying) {
+          await _audioPlayer.pause();
+        } else {
+          await _audioPlayer.play();
+        }
+        return;
+      }
+      setState(() {
+        _playingMsgId = msg.id;
+        _audioPos = Duration.zero;
+      });
+      await _audioPlayer.setUrl(url);
+      await _audioPlayer.play();
+    } catch (_) {
+      _showSnack('Unable to play voice message.');
+    }
+  }
+
+  void _showAttachmentMenu() {
     showModalBottomSheet(
       context: context,
       backgroundColor: context.ssSurface,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       builder: (ctx) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Share with Partner 💖', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ctx.ssTextPrimary)),
-            const SizedBox(height: 18),
+            Text(
+              'Share With Partner',
+              style: AppTypography.headlineSmall.copyWith(color: ctx.ssTextPrimary),
+            ),
+            const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
                 _AttachmentAction(
                   icon: Icons.camera_alt_rounded,
                   label: 'Camera',
-                  color: AppColors.accent,
+                  color: AppColors.pulseLove,
                   onTap: () {
                     Navigator.pop(ctx);
-                    _sendMessage(
-                      mediaType: 'image',
-                      mediaUrl: 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?w=600',
-                    );
+                    _pickAndSendImages(fromCamera: true);
                   },
                 ),
                 _AttachmentAction(
                   icon: Icons.photo_library_rounded,
                   label: 'Gallery',
-                  color: AppColors.primary,
+                  color: ctx.ssPrimary,
                   onTap: () {
                     Navigator.pop(ctx);
-                    _sendMessage(
-                      mediaType: 'image',
-                      mediaUrl: 'https://images.unsplash.com/photo-1516589178581-6cd7833ae3b2?w=600',
-                    );
+                    _pickAndSendImages(fromCamera: false);
                   },
                 ),
                 _AttachmentAction(
                   icon: Icons.mic_rounded,
-                  label: 'Voice Note',
-                  color: const Color(0xFFE94057),
+                  label: 'Voice',
+                  color: AppColors.pulseKiss,
                   onTap: () {
                     Navigator.pop(ctx);
-                    _sendMessage(
-                      mediaType: 'voice',
-                      voiceDuration: '0:18',
-                    );
+                    _toggleVoiceRecording();
                   },
                 ),
                 _AttachmentAction(
                   icon: Icons.card_giftcard_rounded,
-                  label: 'Send Gift',
+                  label: 'Gift Shop',
                   color: const Color(0xFFFF9800),
                   onTap: () {
                     Navigator.pop(ctx);
-                    _showSendGiftDialog();
+                    _showGiftShopSheet();
                   },
                 ),
               ],
             ),
-            const SizedBox(height: 12),
           ],
         ),
       ),
     );
   }
 
-  void _showSendGiftDialog() {
-    showDialog(
+  void _showGiftShopSheet() {
+    showModalBottomSheet(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Row(
-          children: [
-            Text('Send Virtual Gift 🎁', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
-          ],
-        ),
-        content: Column(
+      backgroundColor: context.ssSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Pick a romantic gift to send in chat:', style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
+            Text(
+              'Send a Digital Gift',
+              style: AppTypography.headlineSmall.copyWith(color: ctx.ssTextPrimary),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
                 _GiftChip(emoji: '🌹', name: 'Rose', onTap: () => _submitGift(ctx, '🌹', 'Digital Red Rose')),
                 _GiftChip(emoji: '🧸', name: 'Teddy', onTap: () => _submitGift(ctx, '🧸', 'Cuddle Teddy')),
                 _GiftChip(emoji: '💛', name: 'Locket', onTap: () => _submitGift(ctx, '💛', 'Heart Locket')),
                 _GiftChip(emoji: '🎁', name: 'Surprise', onTap: () => _submitGift(ctx, '🎁', 'Starlight Box')),
-                _GiftChip(emoji: '💍', name: 'Diamond', onTap: () => _submitGift(ctx, '💍', 'Eternal Ring')),
+                _GiftChip(emoji: '💍', name: 'Ring', onTap: () => _submitGift(ctx, '💍', 'Eternal Ring')),
               ],
             ),
           ],
@@ -286,69 +901,220 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
   }
 
-  void _submitGift(BuildContext ctx, String emoji, String giftName) async {
+  Future<void> _submitGift(BuildContext ctx, String emoji, String giftName) async {
     Navigator.pop(ctx);
     final user = ref.read(currentUserProvider);
-    if (user == null) return;
-    final coupleId = user.coupleId ?? 'c_u5_u4';
-
-    await http.post(
-      Uri.parse('${AuthNotifier.apiBaseUrl}/api/gifts/send'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'couple_id': coupleId,
-        'sender_id': user.id,
-        'sender_name': user.displayName,
-        'gift_name': giftName,
-        'emoji': emoji,
-        'message': 'Sent you a $giftName with all my love $emoji',
-      }),
-    );
-
-    _sendMessage(
-      mediaType: 'text',
-      mediaUrl: null,
-    );
-    _fetchMessages(isBackground: true);
+    if (user == null || !user.isConnectedToPartner) return;
+    try {
+      await http.post(
+        Uri.parse('${AuthNotifier.apiBaseUrl}/api/gifts/send'),
+        headers: AuthNotifier.authHeaders(),
+        body: jsonEncode({
+          'couple_id': user.coupleId,
+          'sender_id': user.id,
+          'sender_name': user.displayName,
+          'gift_name': giftName,
+          'emoji': emoji,
+          'message': 'Sent you a $giftName $emoji',
+        }),
+      );
+      await _sendMessage(
+        overrideContent: 'Sent you a $giftName $emoji',
+        mediaType: 'gift',
+      );
+    } catch (_) {}
   }
 
-  void _showReactionsPicker(ChatMessage msg) {
+  Future<void> _toggleReaction(ChatMessage msg, String emoji) async {
+    try {
+      final res = await http.post(
+        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/reactions'),
+        headers: AuthNotifier.authHeaders(),
+        body: jsonEncode({'message_id': msg.id, 'emoji': emoji}),
+      );
+      if (res.statusCode == 200) await _fetchMessages(isBackground: true);
+    } catch (_) {}
+  }
+
+  Future<void> _deleteMessage(ChatMessage msg, String mode) async {
+    try {
+      final res = await http.post(
+        Uri.parse('${AuthNotifier.apiBaseUrl}/api/chat/delete'),
+        headers: AuthNotifier.authHeaders(),
+        body: jsonEncode({'message_id': msg.id, 'mode': mode}),
+      );
+      if (res.statusCode == 200 && mounted) {
+        if (mode == 'for_me') {
+          setState(() => _messages.removeWhere((m) => m.id == msg.id));
+        } else {
+          await _fetchMessages(isBackground: true);
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _showMessageActions(ChatMessage msg, bool isMe) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-        decoration: BoxDecoration(
-          color: ctx.ssSurface,
-          borderRadius: BorderRadius.circular(30),
-          boxShadow: [
-            BoxShadow(color: Colors.black.withValues(alpha: 0.18), blurRadius: 15, offset: const Offset(0, 4)),
-          ],
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: _quickEmojis.map((emoji) {
-            return InkWell(
-              onTap: () {
-                Navigator.pop(ctx);
-                _toggleReaction(msg, emoji);
-              },
-              child: Padding(
-                padding: const EdgeInsets.all(6),
-                child: Text(emoji, style: const TextStyle(fontSize: 28)),
+      backgroundColor: context.ssSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: _quickEmojis.map((emoji) {
+                  return InkWell(
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _toggleReaction(msg, emoji);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Text(emoji, style: const TextStyle(fontSize: 26)),
+                    ),
+                  );
+                }).toList(),
               ),
-            );
-          }).toList(),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.reply_rounded),
+                title: const Text('Reply'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() {
+                    _editingMsg = null;
+                    _replyingTo = msg;
+                  });
+                },
+              ),
+              if (msg.content.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.copy_rounded),
+                  title: const Text('Copy Text'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Clipboard.setData(ClipboardData(text: msg.content));
+                    _showSnack('Copied to clipboard');
+                  },
+                ),
+              if (isMe && msg.mediaType == 'text' && !msg.deletedForEveryone)
+                ListTile(
+                  leading: const Icon(Icons.edit_rounded),
+                  title: const Text('Edit Message'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(() {
+                      _replyingTo = null;
+                      _editingMsg = msg;
+                      _msgCtrl.text = msg.content;
+                    });
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline_rounded),
+                title: const Text('Delete for Me'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _deleteMessage(msg, 'for_me');
+                },
+              ),
+              if (isMe && !msg.deletedForEveryone)
+                ListTile(
+                  leading: const Icon(Icons.delete_forever_rounded, color: AppColors.error),
+                  title: const Text('Delete for Everyone', style: TextStyle(color: AppColors.error)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _deleteMessage(msg, 'for_everyone');
+                  },
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 
+  void _openCall(String callType, {Map<String, dynamic>? incoming}) {
+    final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) {
+      _showSnack('Connect with your partner first to start a call.');
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => CallScreen(
+          coupleId: user.coupleId!,
+          partnerName: user.partnerName ?? 'Partner',
+          callType: callType,
+          incomingCall: incoming,
+        ),
+      ),
+    );
+  }
+
+  void _openFullScreenImage(String imageUrl) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            iconTheme: const IconThemeData(color: Colors.white),
+          ),
+          body: Center(
+            child: InteractiveViewer(
+              minScale: 0.7,
+              maxScale: 4.0,
+              child: Image.network(imageUrl, fit: BoxFit.contain),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  void _showRetrySnack(String msg, VoidCallback onRetry) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        action: SnackBarAction(label: 'Retry', onPressed: onRetry),
+      ),
+    );
+  }
+
+  String _formatSeconds(int sec) {
+    final m = (sec ~/ 60).toString().padLeft(2, '0');
+    final s = (sec % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  String _dateLabel(DateTime dt) {
+    final local = dt.toLocal();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final d = DateTime(local.year, local.month, local.day);
+    if (d == today) return 'Today';
+    if (d == today.subtract(const Duration(days: 1))) return 'Yesterday';
+    return DateFormat('MMM d, y').format(local);
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = ref.watch(currentUserProvider);
-    final partnerName = user?.partnerName ?? 'Soulmate';
+    final partnerName = user?.partnerName ?? 'Partner';
+    final token = AuthNotifier.authHeaders()['Authorization']?.replaceFirst('Bearer ', '');
 
     return Scaffold(
       backgroundColor: context.ssBg,
@@ -368,9 +1134,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   hintText: 'Search chat messages...',
                   filled: false,
                   border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  hintStyle: TextStyle(color: context.ssTextHint, fontSize: 14),
                   suffixIcon: IconButton(
                     icon: Icon(Icons.close, size: 18, color: context.ssTextSecondary),
                     onPressed: () {
@@ -400,33 +1163,44 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           style: TextStyle(color: context.ssPrimary, fontWeight: FontWeight.bold),
                         ),
                       ),
-                      Positioned(
-                        right: 0,
-                        bottom: 0,
-                        child: Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF00C853),
-                            shape: BoxShape.circle,
-                            border: Border.all(color: context.ssSurface, width: 2),
+                      if (_partnerOnline)
+                        Positioned(
+                          right: 0,
+                          bottom: 0,
+                          child: Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: AppColors.success,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: context.ssSurface, width: 2),
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(partnerName, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: context.ssTextPrimary)),
                         Text(
-                          _partnerTyping ? 'typing... ✨' : 'Online & in love 🔒',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: _partnerTyping ? context.ssAccent : AppColors.success,
-                            fontWeight: FontWeight.w600,
+                          partnerName,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.titleMedium.copyWith(color: context.ssTextPrimary),
+                        ),
+                        Text(
+                          _partnerTyping
+                              ? 'typing...'
+                              : (_partnerOnline
+                                  ? 'Online'
+                                  : (_partnerLastSeen.isNotEmpty && _partnerLastSeen != 'Hidden'
+                                      ? 'Last seen recently'
+                                      : 'Private chat')),
+                          style: AppTypography.caption.copyWith(
+                            color: _partnerTyping
+                                ? context.ssAccent
+                                : (_partnerOnline ? AppColors.success : context.ssTextSecondary),
                           ),
                         ),
                       ],
@@ -435,226 +1209,282 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ],
               ),
         actions: [
-          if (!_isSearching)
+          if (!_isSearching) ...[
             IconButton(
-              icon: Icon(Icons.search_rounded, color: context.ssTextPrimary),
+              tooltip: 'Voice Call',
+              icon: Icon(Icons.call_rounded, color: context.ssPrimary, size: 21),
+              onPressed: () => _openCall('voice'),
+            ),
+            IconButton(
+              tooltip: 'Video Call',
+              icon: Icon(Icons.videocam_rounded, color: context.ssPrimary, size: 22),
+              onPressed: () => _openCall('video'),
+            ),
+            IconButton(
+              tooltip: 'Search',
+              icon: Icon(Icons.search_rounded, color: context.ssTextPrimary, size: 21),
               onPressed: () => setState(() => _isSearching = true),
             ),
-          IconButton(
-            icon: Icon(Icons.more_vert_rounded, color: context.ssTextPrimary),
-            onPressed: () => _showChatOptions(context),
-          ),
+            IconButton(
+              tooltip: 'Call History',
+              icon: Icon(Icons.history_rounded, color: context.ssTextSecondary, size: 21),
+              onPressed: () {
+                if (user?.coupleId != null) {
+                  showCallHistorySheet(
+                    context,
+                    coupleId: user!.coupleId!,
+                    currentUserId: user.id,
+                  );
+                }
+              },
+            ),
+          ],
         ],
       ),
       body: Column(
         children: [
-          // Messages List
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
-                : _messages.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Text('💌', style: TextStyle(fontSize: 48)),
-                            const SizedBox(height: 12),
-                            Text('Your Private Couple Space', style: AppTypography.titleMedium),
-                            const SizedBox(height: 6),
-                            const Text(
-                              'Every message, photo, and voice whisper is completely private between you two.',
-                              style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
-                      )
-                    : ListView.builder(
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        itemCount: _messages.length,
-                        itemBuilder: (context, idx) {
-                          final msg = _messages[idx];
-                          final isMe = msg.senderId == (user?.id ?? 'u5');
-                          return _MessageBubble(
-                            message: msg,
-                            isMe: isMe,
-                            onLongPress: () => _showReactionsPicker(msg),
-                            onReply: () => setState(() => _replyingTo = msg),
-                          );
-                        },
-                      ),
-          ),
-
-          // Replying indicator banner
-          if (_replyingTo != null)
+          if (_incomingCall != null)
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              color: AppColors.primary.withOpacity(0.08),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              color: AppColors.secondaryContainerDark,
               child: Row(
                 children: [
-                  const Icon(Icons.reply_rounded, color: AppColors.primary, size: 18),
-                  const SizedBox(width: 8),
+                  const Icon(Icons.ring_volume_rounded, color: Colors.white, size: 20),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Replying to ${_replyingTo!.senderName}: ${_replyingTo!.content}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: AppColors.primary, fontWeight: FontWeight.w600),
+                      'Incoming ${_incomingCall!['call_type']} call from $partnerName',
+                      style: AppTypography.titleMedium.copyWith(color: Colors.white),
                     ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 16, color: AppColors.textSecondary),
-                    onPressed: () => setState(() => _replyingTo = null),
+                  ElevatedButton(
+                    onPressed: () => _openCall(
+                      _incomingCall!['call_type']?.toString() ?? 'voice',
+                      incoming: _incomingCall,
+                    ),
+                    child: const Text('Answer'),
                   ),
                 ],
               ),
             ),
 
-          // Message Input Field
+          if (_isUploadingMedia)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              color: context.ssSurfaceHigh,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: LinearProgressIndicator(
+                      value: _uploadProgress > 0 ? _uploadProgress : null,
+                      color: context.ssPrimary,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  TextButton(
+                    onPressed: () => setState(() => _uploadCancelled = true),
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+            ),
+
+          Expanded(
+            child: _isLoading
+                ? Center(child: CircularProgressIndicator(color: context.ssPrimary))
+                : RefreshIndicator(
+                    onRefresh: () => _fetchMessages(isBackground: false),
+                    child: _messages.isEmpty
+                        ? ListView(
+                            children: [
+                              const SizedBox(height: 120),
+                              Center(
+                                child: Column(
+                                  children: [
+                                    Icon(Icons.favorite_border_rounded, size: 48, color: context.ssPrimary),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      _searchQuery.isNotEmpty
+                                          ? 'No messages match "$_searchQuery"'
+                                          : 'Your private conversation starts here',
+                                      style: AppTypography.bodyMedium.copyWith(color: context.ssTextSecondary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          )
+                        : ListView.builder(
+                            controller: _scrollCtrl,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            itemCount: _messages.length + (_hasMore ? 1 : 0),
+                            itemBuilder: (context, index) {
+                              if (_hasMore && index == 0) {
+                                return Center(
+                                  child: TextButton(
+                                    onPressed: _isLoadingMore ? null : _loadOlderMessages,
+                                    child: Text(
+                                      _isLoadingMore ? 'Loading...' : 'Load earlier messages',
+                                    ),
+                                  ),
+                                );
+                              }
+                              final msgIdx = _hasMore ? index - 1 : index;
+                              final msg = _messages[msgIdx];
+                              final isMe = msg.senderId == user?.id;
+                              final prev = msgIdx > 0 ? _messages[msgIdx - 1] : null;
+                              final showDateSep = prev == null ||
+                                  _dateLabel(prev.createdAt) != _dateLabel(msg.createdAt);
+
+                              return Column(
+                                children: [
+                                  if (showDateSep)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 10),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: context.ssSurfaceHigh,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          _dateLabel(msg.createdAt),
+                                          style: AppTypography.caption.copyWith(color: context.ssTextSecondary),
+                                        ),
+                                      ),
+                                    ),
+                                  _MessageBubble(
+                                    message: msg,
+                                    isMe: isMe,
+                                    resolvedMediaUrl: msg.resolvedMediaUrl(AuthNotifier.apiBaseUrl, token),
+                                    isPlayingVoice: _playingMsgId == msg.id && _isAudioPlaying,
+                                    audioProgress: _playingMsgId == msg.id && _audioDur.inMilliseconds > 0
+                                        ? (_audioPos.inMilliseconds / _audioDur.inMilliseconds).clamp(0.0, 1.0)
+                                        : 0.0,
+                                    onTapImage: (url) => _openFullScreenImage(url),
+                                    onToggleVoice: () => _playOrPauseVoice(msg),
+                                    onSeekVoice: (v) async {
+                                      if (_playingMsgId == msg.id && _audioDur.inMilliseconds > 0) {
+                                        await _audioPlayer.seek(
+                                          Duration(milliseconds: (v * _audioDur.inMilliseconds).round()),
+                                        );
+                                      }
+                                    },
+                                    onRetry: () => _sendMessage(retryTarget: msg),
+                                    onLongPress: () => _showMessageActions(msg, isMe),
+                                    onReply: () => setState(() => _replyingTo = msg),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                  ),
+          ),
+
+          if (_replyingTo != null || _editingMsg != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              color: context.ssSurfaceHigh,
+              child: Row(
+                children: [
+                  Icon(
+                    _editingMsg != null ? Icons.edit_rounded : Icons.reply_rounded,
+                    size: 16,
+                    color: context.ssPrimary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _editingMsg != null
+                          ? 'Editing: ${_editingMsg!.content}'
+                          : 'Replying to ${_replyingTo!.senderName}: ${_replyingTo!.content}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.caption.copyWith(color: context.ssTextPrimary),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () => setState(() {
+                      _replyingTo = null;
+                      _editingMsg = null;
+                      _msgCtrl.clear();
+                    }),
+                  ),
+                ],
+              ),
+            ),
+
+          // Composer Dock
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
             decoration: BoxDecoration(
               color: context.ssSurface,
               border: Border(top: BorderSide(color: context.ssBorder)),
             ),
             child: SafeArea(
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: Icon(Icons.add_circle_outline_rounded, color: context.ssPrimary, size: 26),
-                    onPressed: _showMediaAttachmentSheet,
-                  ),
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      decoration: BoxDecoration(
-                        color: context.ssInputFill,
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: context.ssBorder, width: 1.2),
-                      ),
-                      child: TextField(
-                        controller: _msgCtrl,
-                        minLines: 1,
-                        maxLines: 4,
-                        style: TextStyle(color: context.ssTextPrimary, fontSize: 14, fontWeight: FontWeight.w600),
-                        decoration: InputDecoration(
-                          hintText: 'Whisper something sweet...',
-                          hintStyle: TextStyle(color: context.ssTextHint, fontSize: 14),
-                          filled: false,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(vertical: 10),
+              top: false,
+              child: _isRecording
+                  ? Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline_rounded, color: AppColors.error),
+                          onPressed: _cancelRecording,
                         ),
-                        onSubmitted: (_) => _sendMessage(),
-                      ),
+                        Expanded(
+                          child: Text(
+                            'Recording voice note • ${_formatSeconds(_recordingSeconds)}',
+                            style: AppTypography.titleMedium.copyWith(color: context.ssPrimary),
+                          ),
+                        ),
+                        ElevatedButton.icon(
+                          onPressed: () => _stopRecording(sendNow: true),
+                          icon: const Icon(Icons.send_rounded, size: 18),
+                          label: const Text('Send'),
+                        ),
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.add_circle_outline_rounded, color: context.ssPrimary),
+                          onPressed: _showAttachmentMenu,
+                        ),
+                        Expanded(
+                          child: TextField(
+                            controller: _msgCtrl,
+                            onChanged: _onComposerChanged,
+                            minLines: 1,
+                            maxLines: 4,
+                            textInputAction: TextInputAction.send,
+                            onSubmitted: (_) => _sendMessage(),
+                            decoration: InputDecoration(
+                              hintText: _unreadCount > 0
+                                  ? 'Message $partnerName...'
+                                  : 'Whisper something sweet...',
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          icon: Icon(Icons.mic_rounded, color: context.ssSecondary),
+                          onPressed: _toggleVoiceRecording,
+                        ),
+                        CircleAvatar(
+                          backgroundColor: context.ssPrimary,
+                          child: IconButton(
+                            icon: Icon(
+                              _editingMsg != null ? Icons.check_rounded : Icons.send_rounded,
+                              color: context.ssOnPrimary,
+                              size: 19,
+                            ),
+                            onPressed: _isSending ? null : () => _sendMessage(),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [Color(0xFFE94057), Color(0xFF8A2387)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      shape: BoxShape.circle,
-                    ),
-                    child: IconButton(
-                      icon: _isSending
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                          : const Icon(Icons.send_rounded, color: Colors.white, size: 18),
-                      onPressed: _isSending ? null : () => _sendMessage(),
-                    ),
-                  ),
-                ],
-              ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showChatOptions(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: context.ssSurface,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: Icon(Icons.volume_off_outlined, color: ctx.ssTextPrimary),
-            title: const Text('Mute Chat Notifications'),
-            onTap: () {
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Notifications muted for this couple space.')));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.report_outlined, color: AppColors.error),
-            title: const Text('Report Inappropriate Content', style: TextStyle(color: AppColors.error)),
-            onTap: () {
-              Navigator.pop(ctx);
-              _showReportDialog(context);
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showReportDialog(BuildContext context) {
-    final reasonCtrl = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Report Content 🛡️', style: TextStyle(fontWeight: FontWeight.bold)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-              'Please specify the reason for your report. Reports are reviewed strictly according to our relationship safety and privacy policies.',
-              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: reasonCtrl,
-              style: TextStyle(color: ctx.ssTextPrimary),
-              decoration: InputDecoration(
-                hintText: 'e.g. Inappropriate language or spam',
-                filled: true,
-                fillColor: ctx.ssInputFill,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ctx.ssBorder)),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.error, foregroundColor: Colors.white),
-            onPressed: () async {
-              final reason = reasonCtrl.text.trim();
-              if (reason.isEmpty) return;
-              Navigator.pop(ctx);
-              final user = ref.read(currentUserProvider);
-              await http.post(
-                Uri.parse('${AuthNotifier.apiBaseUrl}/api/safety/report'),
-                headers: {'Content-Type': 'application/json'},
-                body: jsonEncode({
-                  'reporter_id': user?.id,
-                  'reason': reason,
-                  'details': 'Submitted from Couple Chat menu',
-                }),
-              );
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('🛡️ Report submitted securely for admin safety review.')));
-            },
-            child: const Text('Submit Report'),
           ),
         ],
       ),
@@ -663,55 +1493,67 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 }
 
 class _MessageBubble extends StatelessWidget {
-  final ChatMessage message;
-  final bool isMe;
-  final VoidCallback onLongPress;
-  final VoidCallback onReply;
-
   const _MessageBubble({
     required this.message,
     required this.isMe,
+    required this.resolvedMediaUrl,
+    required this.isPlayingVoice,
+    required this.audioProgress,
+    required this.onTapImage,
+    required this.onToggleVoice,
+    required this.onSeekVoice,
+    required this.onRetry,
     required this.onLongPress,
     required this.onReply,
   });
 
+  final ChatMessage message;
+  final bool isMe;
+  final String? resolvedMediaUrl;
+  final bool isPlayingVoice;
+  final double audioProgress;
+  final ValueChanged<String> onTapImage;
+  final VoidCallback onToggleVoice;
+  final ValueChanged<double> onSeekVoice;
+  final VoidCallback onRetry;
+  final VoidCallback onLongPress;
+  final VoidCallback onReply;
+
   @override
   Widget build(BuildContext context) {
+    final textColor = isMe ? Colors.white : context.ssTextPrimary;
+    final timeStr = DateFormat('h:mm a').format(message.createdAt.toLocal());
+
     return GestureDetector(
       onLongPress: onLongPress,
       onDoubleTap: onReply,
       child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
+        margin: const EdgeInsets.only(bottom: 10),
         child: Column(
           crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
-            // Reply quote if present
             if (message.replyPreview != null)
               Container(
                 margin: const EdgeInsets.only(bottom: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.04),
-                  borderRadius: BorderRadius.circular(8),
+                  color: context.ssSurfaceHigh,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: context.ssBorder),
                 ),
                 child: Text(
-                  '↩️ ${message.replyPreview!}',
-                  style: const TextStyle(fontSize: 11, color: AppColors.textSecondary, fontStyle: FontStyle.italic),
+                  '↩ ${message.replyPreview!}',
+                  style: AppTypography.caption.copyWith(
+                    color: context.ssTextSecondary,
+                    fontStyle: FontStyle.italic,
+                  ),
                 ),
               ),
-
-            // Message Bubble
             Container(
-              constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.76),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                gradient: isMe
-                    ? const LinearGradient(
-                        colors: [Color(0xFFE94057), Color(0xFF8A2387)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      )
-                    : null,
+                gradient: isMe ? AppColors.romanticGradient : null,
                 color: isMe ? null : context.ssSurface,
                 borderRadius: BorderRadius.only(
                   topLeft: const Radius.circular(18),
@@ -719,98 +1561,127 @@ class _MessageBubble extends StatelessWidget {
                   bottomLeft: Radius.circular(isMe ? 18 : 4),
                   bottomRight: Radius.circular(isMe ? 4 : 18),
                 ),
-                border: isMe ? null : Border.all(color: context.ssBorder, width: 1.2),
-                boxShadow: [
-                  BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 6, offset: const Offset(0, 2)),
-                ],
+                border: isMe ? null : Border.all(color: context.ssBorder),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (message.mediaType == 'image' && message.mediaUrl != null)
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.network(
-                        message.mediaUrl!,
-                        height: 180,
-                        width: double.infinity,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 48, color: Colors.grey),
+                  if (message.mediaType == 'image' && resolvedMediaUrl != null) ...[
+                    GestureDetector(
+                      onTap: () => onTapImage(resolvedMediaUrl!),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.network(
+                          resolvedMediaUrl!,
+                          height: 185,
+                          width: 220,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Container(
+                            height: 120,
+                            width: 200,
+                            color: context.ssSurfaceHigh,
+                            child: const Center(child: Icon(Icons.broken_image_rounded)),
+                          ),
+                        ),
                       ),
-                    )
-                  else if (message.mediaType == 'voice')
+                    ),
+                    if (message.content.isNotEmpty) const SizedBox(height: 6),
+                  ],
+                  if (message.mediaType == 'voice') ...[
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.play_circle_filled_rounded, color: isMe ? Colors.white : context.ssPrimary, size: 28),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Voice Whisper (${message.voiceDuration ?? "0:15"})',
-                          style: TextStyle(
-                            color: isMe ? Colors.white : context.ssTextPrimary,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
+                        IconButton(
+                          icon: Icon(
+                            isPlayingVoice ? Icons.pause_circle_filled : Icons.play_circle_filled,
+                            color: textColor,
+                            size: 32,
+                          ),
+                          onPressed: onToggleVoice,
+                        ),
+                        SizedBox(
+                          width: 125,
+                          child: Slider(
+                            value: audioProgress,
+                            activeColor: textColor,
+                            inactiveColor: textColor.withValues(alpha: 0.3),
+                            onChanged: onSeekVoice,
                           ),
                         ),
+                        Text(
+                          message.voiceDuration ?? '00:00',
+                          style: AppTypography.caption.copyWith(color: textColor),
+                        ),
                       ],
-                    )
-                  else
+                    ),
+                  ],
+                  if (message.content.isNotEmpty && message.mediaType != 'voice')
                     Text(
                       message.content,
-                      style: TextStyle(
-                        color: isMe ? Colors.white : context.ssTextPrimary,
-                        fontSize: 14,
-                        height: 1.3,
+                      style: AppTypography.bodyMedium.copyWith(
+                        color: textColor,
+                        fontStyle: message.deletedForEveryone ? FontStyle.italic : FontStyle.normal,
                       ),
                     ),
                   const SizedBox(height: 4),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (message.editedAt != null)
+                        Text(
+                          'edited • ',
+                          style: AppTypography.caption.copyWith(
+                            color: textColor.withValues(alpha: 0.72),
+                            fontSize: 10,
+                          ),
+                        ),
                       Text(
-                        '${message.createdAt.hour.toString().padLeft(2, '0')}:${message.createdAt.minute.toString().padLeft(2, '0')}',
-                        style: TextStyle(
+                        timeStr,
+                        style: AppTypography.caption.copyWith(
+                          color: textColor.withValues(alpha: 0.78),
                           fontSize: 10,
-                          color: isMe ? Colors.white.withValues(alpha: 0.8) : context.ssTextHint,
                         ),
                       ),
                       if (isMe) ...[
                         const SizedBox(width: 4),
-                        Icon(
-                          message.isRead ? Icons.done_all_rounded : Icons.done_rounded,
-                          size: 13,
-                          color: message.isRead ? const Color(0xFFFFD54F) : Colors.white70,
-                        ),
+                        if (message.isSending)
+                          Icon(Icons.schedule_rounded, size: 13, color: textColor.withValues(alpha: 0.78))
+                        else if (message.isFailed)
+                          GestureDetector(
+                            onTap: onRetry,
+                            child: const Text(
+                              ' • Retry',
+                              style: TextStyle(color: Colors.amberAccent, fontSize: 11, fontWeight: FontWeight.bold),
+                            ),
+                          )
+                        else
+                          Icon(
+                            message.isRead ? Icons.done_all_rounded : Icons.done_rounded,
+                            size: 14,
+                            color: message.isRead ? AppColors.primaryLight : textColor.withValues(alpha: 0.8),
+                          ),
                       ],
                     ],
                   ),
                 ],
               ),
             ),
-
-            // Emoji Reactions Display
             if (message.reactions.isNotEmpty)
-              Transform.translate(
-                offset: const Offset(0, -6),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: context.ssSurface,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: context.ssBorder, width: 1),
-                    boxShadow: [
-                      BoxShadow(color: Colors.black.withValues(alpha: 0.08), blurRadius: 4),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: message.reactions.entries.map((e) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 2),
-                        child: Text('${e.key} ${e.value.length > 1 ? e.value.length : ""}', style: const TextStyle(fontSize: 12)),
-                      );
-                    }).toList(),
-                  ),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Wrap(
+                  spacing: 4,
+                  children: message.reactions.entries.map((e) {
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: context.ssSurfaceHigh,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: context.ssBorder),
+                      ),
+                      child: Text('${e.key} ${e.value.length}', style: const TextStyle(fontSize: 11)),
+                    );
+                  }).toList(),
                 ),
               ),
           ],
@@ -821,11 +1692,6 @@ class _MessageBubble extends StatelessWidget {
 }
 
 class _AttachmentAction extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-
   const _AttachmentAction({
     required this.icon,
     required this.label,
@@ -833,19 +1699,29 @@ class _AttachmentAction extends StatelessWidget {
     required this.onTap,
   });
 
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
   @override
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          CircleAvatar(
-            radius: 26,
-            backgroundColor: color.withOpacity(0.12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.14),
+              shape: BoxShape.circle,
+            ),
             child: Icon(icon, color: color, size: 24),
           ),
           const SizedBox(height: 6),
-          Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: context.ssTextPrimary)),
+          Text(label, style: AppTypography.caption.copyWith(color: context.ssTextPrimary)),
         ],
       ),
     );
@@ -853,31 +1729,22 @@ class _AttachmentAction extends StatelessWidget {
 }
 
 class _GiftChip extends StatelessWidget {
+  const _GiftChip({required this.emoji, required this.name, required this.onTap});
   final String emoji;
   final String name;
   final VoidCallback onTap;
-
-  const _GiftChip({required this.emoji, required this.name, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: context.ssInputFill,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: context.ssBorder),
-        ),
-        child: Column(
-          children: [
-            Text(emoji, style: const TextStyle(fontSize: 24)),
-            const SizedBox(height: 4),
-            Text(name, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: context.ssTextPrimary)),
-          ],
-        ),
+      child: Column(
+        children: [
+          Text(emoji, style: const TextStyle(fontSize: 28)),
+          const SizedBox(height: 4),
+          Text(name, style: AppTypography.caption.copyWith(color: context.ssTextSecondary)),
+        ],
       ),
     );
   }

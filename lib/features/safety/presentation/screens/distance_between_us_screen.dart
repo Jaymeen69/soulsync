@@ -12,6 +12,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart' as launcher;
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../../core/services/app_config_service.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../data/safety_repository.dart';
@@ -54,6 +55,7 @@ class _DistanceBetweenUsScreenState
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppConfigService.instance.sync();
     _loadSafetyState();
   }
 
@@ -139,6 +141,7 @@ class _DistanceBetweenUsScreenState
       Uri.parse(
           '${AuthNotifier.apiBaseUrl}/api/safety/stream?user_id=${Uri.encodeComponent(user.id)}&couple_id=${Uri.encodeComponent(coupleId)}'),
     );
+    req.headers.addAll(AuthNotifier.authHeaders());
     req.headers['Accept'] = 'text/event-stream';
 
     client.send(req).then((streamed) {
@@ -339,13 +342,13 @@ class _DistanceBetweenUsScreenState
             ),
           ],
         ),
-        content: const Text(
+        content: Text(
           'SoulSync only shares your location while you actively enable it.\n\n'
           '• Precise GPS allows accurate km/h speed & safety alerts.\n'
           '• Approximate location hides exact street coordinates if chosen in Android settings.\n'
           '• You can pause or stop sharing anytime with one tap.\n'
           '• Your partner never needs location permission just to view your shared location.',
-          style: TextStyle(fontSize: 12.5, height: 1.45, color: AppColors.textSecondary),
+          style: TextStyle(fontSize: 12.5, height: 1.45, color: ctx.ssTextSecondary),
         ),
         actions: [
           TextButton(
@@ -777,11 +780,17 @@ class _DistanceBetweenUsScreenState
                         foregroundColor: Colors.white),
                     onPressed: () async {
                       final dlat = double.tryParse(destLatCtrl.text.trim()) ??
-                          ((st.partner?.location?.lat) ?? 28.6139);
+                          st.partner?.location?.lat;
                       final dlng = double.tryParse(destLngCtrl.text.trim()) ??
-                          ((st.partner?.location?.lng) ?? 77.2090);
-                      final olat = st.myLocation?.lat ?? 28.5355;
-                      final olng = st.myLocation?.lng ?? 77.3910;
+                          st.partner?.location?.lng;
+                      final olat = st.myLocation?.lat;
+                      final olng = st.myLocation?.lng;
+                      if (olat == null || olng == null || dlat == null || dlng == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Location coordinates unavailable. Enter destination or enable GPS first.')),
+                        );
+                        return;
+                      }
                       Navigator.pop(ctx);
                       final route = await _repo.getRouteEstimate(
                         userId: user.id,
@@ -847,8 +856,14 @@ class _DistanceBetweenUsScreenState
                   ),
                   TextButton(
                     onPressed: () async {
-                      final lat = st.myLocation?.lat ?? 28.6139;
-                      final lng = st.myLocation?.lng ?? 77.2090;
+                      final lat = st.myLocation?.lat;
+                      final lng = st.myLocation?.lng;
+                      if (lat == null || lng == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('GPS location unavailable. Enable location sharing to add a safe zone.')),
+                        );
+                        return;
+                      }
                       Navigator.pop(ctx);
                       final u = await _repo.safeZoneOp(
                         userId: user.id,
@@ -924,53 +939,74 @@ class _DistanceBetweenUsScreenState
                   style: AppTypography.headlineSmall),
               const SizedBox(height: 12),
               SwitchListTile(
-                title: const Text('Share Estimated Speed',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                title: Text('Share Estimated Speed',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: ctx.ssTextPrimary)),
                 value: consents['speed'] == true,
-                activeColor: AppColors.primary,
-                onChanged: (v) {
+                onChanged: (v) async {
+                  final prev = consents['speed'] == true;
                   setDlg(() => consents['speed'] = v);
-                  _handleConsentAction('update_consents', consents: {'speed': v});
+                  try {
+                    await _handleConsentAction('update_consents', consents: {'speed': v});
+                  } catch (_) {
+                    if (ctx.mounted) setDlg(() => consents['speed'] = prev);
+                  }
                 },
               ),
               SwitchListTile(
-                title: const Text('Share Battery Level (Opt-In)',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                title: Text('Share Battery Level (Opt-In)',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: ctx.ssTextPrimary)),
                 value: consents['battery'] == true,
-                activeColor: AppColors.primary,
-                onChanged: (v) {
+                onChanged: (v) async {
+                  final prev = consents['battery'] == true;
                   setDlg(() => consents['battery'] = v);
-                  _handleConsentAction('update_consents', consents: {'battery': v});
+                  try {
+                    await _handleConsentAction('update_consents', consents: {'battery': v});
+                  } catch (_) {
+                    if (ctx.mounted) setDlg(() => consents['battery'] = prev);
+                  }
+                },
+              ),
+              StatefulBuilder(
+                builder: (c2, setDaily) {
+                  bool daily = _safety?.myDailySharing ?? st.myDailySharing;
+                  return SwitchListTile(
+                    title: Text('Daily Location Sharing Schedule',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: ctx.ssTextPrimary)),
+                    value: daily,
+                    onChanged: (v) async {
+                      setDlg(() {});
+                      setDaily(() => daily = v);
+                      try {
+                        await _handleConsentAction('update_consents', dailySharing: v);
+                      } catch (_) {
+                        if (ctx.mounted) setDaily(() => daily = !v);
+                      }
+                    },
+                  );
                 },
               ),
               SwitchListTile(
-                title: const Text('Daily Location Sharing Schedule',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                value: st.myDailySharing,
-                activeColor: AppColors.primary,
-                onChanged: (v) {
-                  Navigator.pop(ctx);
-                  _handleConsentAction('update_consents', dailySharing: v);
-                },
-              ),
-              SwitchListTile(
-                title: const Text('Session History Logging (OFF by default)',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                title: Text('Session History Logging (OFF by default)',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: ctx.ssTextPrimary)),
                 subtitle: Text('Auto-delete retention: $retention days',
-                    style: const TextStyle(fontSize: 11)),
+                    style: TextStyle(fontSize: 11, color: ctx.ssTextSecondary)),
                 value: consents['history'] == true,
-                activeColor: AppColors.primary,
-                onChanged: (v) {
+                onChanged: (v) async {
+                  final prev = consents['history'] == true;
                   setDlg(() => consents['history'] = v);
-                  _handleConsentAction('update_consents',
-                      consents: {'history': v}, retentionDays: retention);
+                  try {
+                    await _handleConsentAction('update_consents',
+                        consents: {'history': v}, retentionDays: retention);
+                  } catch (_) {
+                    if (ctx.mounted) setDlg(() => consents['history'] = prev);
+                  }
                 },
               ),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text('Saved Summaries (${history.length})',
-                      style: AppTypography.titleMedium),
+                      style: AppTypography.titleMedium.copyWith(color: ctx.ssTextPrimary)),
                   TextButton.icon(
                     onPressed: () async {
                       await _repo.clearHistory(user.id, st.coupleId);
@@ -982,16 +1018,16 @@ class _DistanceBetweenUsScreenState
                         );
                       }
                     },
-                    icon: const Icon(Icons.delete_forever_rounded,
-                        color: AppColors.error, size: 18),
-                    label: const Text('Delete History',
-                        style: TextStyle(color: AppColors.error)),
+                    icon: Icon(Icons.delete_forever_rounded,
+                        color: Theme.of(ctx).colorScheme.error, size: 18),
+                    label: Text('Delete History',
+                        style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
                   ),
                 ],
               ),
               const Divider(height: 20),
               Text('Safety Notification Preferences',
-                  style: AppTypography.titleMedium),
+                  style: AppTypography.titleMedium.copyWith(color: ctx.ssTextPrimary)),
               ...[
                 ('sharing_started', 'Partner started sharing'),
                 ('sharing_stopped', 'Partner stopped sharing'),
@@ -1001,12 +1037,16 @@ class _DistanceBetweenUsScreenState
                 ('safe_zone', 'Safe zone arrival & check-ins'),
                 ('low_battery', 'Partner low battery alert'),
               ].map((item) => SwitchListTile(
-                    title: Text(item.$2, style: const TextStyle(fontSize: 13)),
+                    title: Text(item.$2, style: TextStyle(fontSize: 13, color: ctx.ssTextPrimary)),
                     value: prefs[item.$1] ?? true,
-                    activeColor: AppColors.primary,
-                    onChanged: (v) {
+                    onChanged: (v) async {
+                      final prev = prefs[item.$1] ?? true;
                       setDlg(() => prefs[item.$1] = v);
-                      _repo.updateNotifPrefs(user.id, st.coupleId, prefs);
+                      try {
+                        await _repo.updateNotifPrefs(user.id, st.coupleId, prefs);
+                      } catch (_) {
+                        if (ctx.mounted) setDlg(() => prefs[item.$1] = prev);
+                      }
                     },
                   )),
             ],

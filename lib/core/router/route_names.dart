@@ -2,6 +2,7 @@
 /// Use these constants instead of raw strings.
 abstract final class RouteNames {
   static const String splash = '/';
+  static const String welcome = '/welcome';
   static const String onboarding = '/onboarding';
   static const String login = '/login';
   static const String register = '/register';

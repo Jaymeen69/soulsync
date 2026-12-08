@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
 
-/// An attractive glassmorphic romantic container with soft glowing borders
-/// and theme-adaptive surface/text contrast.
+/// Intimate Luminescence frosted-glass sanctuary container with soft ambient
+/// backlighting and theme-adaptive surface/text contrast.
 class RomanticGlassCard extends StatelessWidget {
   const RomanticGlassCard({
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(24),
-    this.borderRadius = 28,
+    this.borderRadius = 24,
   });
 
   final Widget child;
@@ -21,28 +21,35 @@ class RomanticGlassCard extends StatelessWidget {
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: context.ssSurface,
+        color: isDark
+            ? AppColors.darkSurface.withValues(alpha: 0.88)
+            : AppColors.surface,
         borderRadius: BorderRadius.circular(borderRadius),
         border: Border.all(
-          color: isDark ? AppColors.darkBorder : const Color(0xFFEADBFA),
-          width: 1.5,
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.12)
+              : AppColors.borderLight,
+          width: 1.2,
         ),
         boxShadow: [
           BoxShadow(
-            color: (isDark ? Colors.black : const Color(0xFF6C3EBC))
-                .withValues(alpha: isDark ? 0.35 : 0.08),
+            color: (isDark ? const Color(0xFF100024) : const Color(0xFF6C3EBC))
+                .withValues(alpha: isDark ? 0.45 : 0.08),
             blurRadius: 28,
-            offset: const Offset(0, 10),
+            offset: const Offset(0, 12),
           ),
-          BoxShadow(
-            color: const Color(0xFFFF4B72)
-                .withValues(alpha: isDark ? 0.06 : 0.05),
-            blurRadius: 18,
-            offset: const Offset(0, 4),
-          ),
+          if (isDark)
+            BoxShadow(
+              color: AppColors.primaryLight.withValues(alpha: 0.07),
+              blurRadius: 22,
+              spreadRadius: -2,
+            ),
         ],
       ),
-      child: child,
+      child: Material(
+        type: MaterialType.transparency,
+        child: child,
+      ),
     );
   }
 }

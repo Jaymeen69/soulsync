@@ -1,77 +1,16 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../../../core/config/api_config.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
 import '../../../../core/network/api_error_handler.dart';
 import '../../../../core/router/route_names.dart';
 import '../providers/auth_provider.dart';
 
-/// Supported non-authenticating social profile link providers.
+/// Supported social sign-in providers on Android (extensible for future iOS Apple Sign-In).
 const List<Map<String, dynamic>> kSocialProviders = [
   {'id': 'google', 'label': 'Google', 'icon': Icons.g_mobiledata_rounded},
-  {'id': 'apple', 'label': 'Apple', 'icon': Icons.apple_rounded},
-  {'id': 'instagram', 'label': 'Instagram', 'icon': Icons.camera_alt_outlined},
-  {'id': 'facebook', 'label': 'Facebook', 'icon': Icons.facebook_rounded},
-  {'id': 'other', 'label': 'Other', 'icon': Icons.public_rounded},
 ];
-
-/// Developer-only dialog to inspect or override backend URL in debug builds.
-Future<void> showServerUrlDialog(BuildContext context) async {
-  if (!kDebugMode || ApiConfig.isProduction) return;
-  final ctrl = TextEditingController(text: AuthNotifier.apiBaseUrl);
-  await showDialog<void>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: context.ssSurface,
-      title: Text(
-        'Server Connection (Dev)',
-        style: TextStyle(color: context.ssTextPrimary, fontWeight: FontWeight.w700),
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Enter a custom development or staging backend URL.',
-            style: TextStyle(color: context.ssTextSecondary, fontSize: 12.5, height: 1.4),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: ctrl,
-            style: TextStyle(color: context.ssTextPrimary, fontSize: 13.5),
-            decoration: InputDecoration(
-              labelText: 'Backend API URL',
-              hintText: ApiConfig.defaultDevUrl,
-              filled: true,
-              fillColor: context.ssInputFill,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () async {
-            await AuthNotifier.setServerUrl('');
-            if (ctx.mounted) Navigator.pop(ctx);
-          },
-          child: const Text('Reset Default'),
-        ),
-        ElevatedButton(
-          onPressed: () async {
-            await AuthNotifier.setServerUrl(ctrl.text);
-            if (ctx.mounted) Navigator.pop(ctx);
-          },
-          child: const Text('Save'),
-        ),
-      ],
-    ),
-  );
-  ctrl.dispose();
-}
 
 /// Verified Google Sign-In button (uses genuine Google ID tokens; unverified social providers disabled).
 class SocialAuthButtons extends ConsumerStatefulWidget {
@@ -88,8 +27,13 @@ class _SocialAuthButtonsState extends ConsumerState<SocialAuthButtons> {
     if (_isSigningIn) return;
     setState(() => _isSigningIn = true);
     try {
-      await ref.read(authRepositoryProvider).signInWithGoogle();
-      if (mounted) context.go(RouteNames.home);
+      final user = await ref.read(authRepositoryProvider).signInWithGoogle();
+      if (!mounted) return;
+      if (!user.profileCompleted) {
+        context.go(RouteNames.createProfile);
+      } else {
+        context.go(RouteNames.home);
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

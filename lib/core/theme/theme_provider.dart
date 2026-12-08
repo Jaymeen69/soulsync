@@ -7,7 +7,7 @@ const String _kThemeModePrefKey = 'soulsync_theme_mode';
 /// Persists and exposes the user's selected SoulSync theme mode
 /// (`light`, `dark`, or `system`).
 class SoulSyncThemeNotifier extends StateNotifier<ThemeMode> {
-  SoulSyncThemeNotifier() : super(ThemeMode.system) {
+  SoulSyncThemeNotifier() : super(ThemeMode.dark) {
     _loadSavedThemeMode();
   }
 
@@ -17,10 +17,10 @@ class SoulSyncThemeNotifier extends StateNotifier<ThemeMode> {
       final saved = prefs.getString(_kThemeModePrefKey);
       if (saved == 'light') {
         state = ThemeMode.light;
-      } else if (saved == 'dark') {
-        state = ThemeMode.dark;
-      } else {
+      } else if (saved == 'system') {
         state = ThemeMode.system;
+      } else {
+        state = ThemeMode.dark;
       }
     } catch (_) {
       // Ignore persistence errors and keep system default.

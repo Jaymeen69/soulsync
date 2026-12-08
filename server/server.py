@@ -11,6 +11,12 @@ import safesync_module
 import email_otp_module
 import db_backend
 import auth_security_module
+import chat_media_module
+import quiz_module
+import arcade_module
+import admin_config_module
+import phase5_module
+import phase7_module
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, urlencode
 import urllib.request
@@ -177,6 +183,12 @@ def _ensure_db_structure(db):
         db["couples"] = []
     if "couple_requests" not in db:
         db["couple_requests"] = []
+    chat_media_module.ensure_chat_db(db)
+    quiz_module.ensure_quiz_db(db)
+    arcade_module.ensure_arcade_db(db)
+    admin_config_module.ensure_admin_config_db(db)
+    phase5_module.ensure_phase5_db(db)
+    phase7_module.ensure_phase7_db(db)
     if "interactions" not in db:
         db["interactions"] = {
             "Connect (Love Pulse)": 0,
@@ -270,6 +282,37 @@ def validate_password_complexity(pw):
         return False, "Password must contain at least one special character (@, #, $, !, etc.)."
     return True, None
 
+
+def validate_display_name(name):
+    clean = (name or "").strip()
+    if len(clean) < 2:
+        return False, "Name must be at least 2 characters."
+    if len(clean) > 50:
+        return False, "Name must be 50 characters or less."
+    return True, None
+
+
+def validate_email(email):
+    clean = (email or "").strip().lower()
+    if not clean or not re.match(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$", clean):
+        return False, "Enter a valid email address."
+    return True, None
+
+
+def validate_optional_date(date_str):
+    clean = (date_str or "").strip()
+    if not clean:
+        return True, None
+    try:
+        dt = datetime.strptime(clean[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return False, "Invalid date format. Use YYYY-MM-DD."
+    if dt > datetime.utcnow().date():
+        return False, "Date cannot be in the future."
+    if dt.year < 1900:
+        return False, "Date must be on or after 1900-01-01."
+    return True, None
+
 def gen_code(prefix="SOUL"):
     digits = ''.join(random.choices(string.digits, k=4))
     return f"{prefix}-{digits}"
@@ -278,13 +321,14 @@ def gen_otp():
     return email_otp_module.generate_secure_otp()
 
 
-def send_email_otp(db, to_email, code, purpose="verification", recipient_name="Partner"):
+def send_email_otp(db, to_email, code, purpose="verification", recipient_name="Partner", usage_category=None):
     return email_otp_module.send_real_otp_email(
         db,
         to_email=to_email,
         otp=code,
         purpose=purpose,
         recipient_name=recipient_name,
+        usage_category=usage_category,
     )
 
 def verify_admin_session(handler, db, required_role=None):
@@ -384,6 +428,11 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"error": "We are experiencing a temporary service issue. Please try again later."}).encode("utf-8"))
             return
 
+        if not admin_config_module.enforce_route_feature(
+            path, db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+        ):
+            return
+
         if path == "/api/users":
             # Return users without exposing password hashes
             sanitized = []
@@ -401,11 +450,13 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
                 return
             sanitized = email_otp_module.sanitize_outbox_entries(db.get("email_outbox", []))
+            quota_summary = email_otp_module.get_email_quota_summary(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({
                 "status": "success",
                 "total": len(sanitized),
-                "outbox": sanitized[:50]
+                "outbox": sanitized[:50],
+                "quota": quota_summary
             }).encode("utf-8"))
 
         elif path == "/api/admin/email-status":
@@ -421,6 +472,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "service": {k: v for k, v in status_payload.items() if k not in ("stats", "logs")},
                 "stats": status_payload["stats"],
                 "logs": status_payload["logs"],
+                "quota": email_otp_module.get_email_quota_summary(db),
             }).encode("utf-8"))
 
         elif path == "/api/couples":
@@ -480,6 +532,12 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "user_history": user_moods,
                 "partner_latest": partner_mood
             }).encode("utf-8"))
+
+        elif phase5_module.handle_phase5_get(
+            self, path, query, db, lambda h, d: verify_admin_session(h, d)[0],
+            lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8"))),
+        ):
+            return
 
         elif path == "/api/memories":
             couple_id = query.get("couple_id", [""])[0]
@@ -591,8 +649,22 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             }).encode("utf-8"))
 
         elif path == "/api/admin/audit":
+            admin, err = verify_admin_session(self, db)
+            if not admin:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", "audit_logs": db.get("audit_logs", [])}).encode("utf-8"))
+
+        elif path == "/api/admin/broadcasts":
+            admin, err = verify_admin_session(self, db)
+            if not admin:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "broadcasts": db.get("broadcasts", [])[:50]}).encode("utf-8"))
 
         elif path == "/api/admin/me":
             admin, err = verify_admin_session(self, db)
@@ -630,23 +702,74 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
 
         elif path == "/api/chat/messages":
-            couple_id = query.get("couple_id", [""])[0]
-            search_query = query.get("query", [""])[0].lower()
-            limit = int(query.get("limit", [50])[0])
-            
-            all_msgs = db.get("chat_messages", [])
-            filtered = [m for m in all_msgs if not couple_id or m.get("couple_id") == couple_id]
-            if search_query:
-                filtered = [m for m in filtered if search_query in (m.get("content") or "").lower()]
-            
-            # Sort chronologically
-            filtered.sort(key=lambda x: x.get("created_at", ""))
+            chat_media_module.handle_get_messages(
+                self, db, query, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path.startswith("/api/chat/media/"):
+            media_id = path.split("/api/chat/media/", 1)[1].strip("/")
+            chat_media_module.handle_get_media(
+                self, db, media_id, query, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path == "/api/calls/active":
+            chat_media_module.handle_get_active_call(
+                self, db, query, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path == "/api/calls/history":
+            chat_media_module.handle_call_history(
+                self, db, query, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path == "/api/admin/ops-stats":
+            admin, err = verify_admin_session(self, db)
+            if not admin:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
             self._set_headers(200)
-            self.wfile.write(json.dumps({"status": "success", "messages": filtered[-limit:]}).encode("utf-8"))
+            self.wfile.write(json.dumps({"status": "success", "ops": chat_media_module.get_admin_ops_stats(db)}).encode("utf-8"))
+
+        elif path == "/api/admin/arcade-stats":
+            admin, err = verify_admin_session(self, db)
+            if not admin:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "arcade": arcade_module.get_admin_arcade_stats(db)}).encode("utf-8"))
+
+        elif admin_config_module.handle_admin_config_get(
+            self, path, query, db, lambda h, d: verify_admin_session(h, d)[0],
+            lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8"))),
+        ):
+            return
+
+        elif phase7_module.handle_phase7_get(
+            self, path, query, db, lambda h, d: verify_admin_session(h, d)[0],
+            lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8"))),
+        ):
+            return
+
+        elif path.startswith("/api/quizzes") and quiz_module.handle_quiz_get(
+            self, path, query, db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+        ):
+            return
+
+        elif path.startswith("/api/arcade") and arcade_module.handle_arcade_get(
+            self, path, query, db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+        ):
+            return
 
         elif path == "/api/chat/status":
             couple_id = query.get("couple_id", [""])[0]
-            user_id = query.get("user_id", [""])[0]
+            auth_user, code, err = chat_media_module.verify_couple_access(self, db, couple_id, query=query)
+            if not auth_user:
+                self._set_headers(code)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            user_id = auth_user["id"]
             typing_info = db.get("typing_status", {}).get(couple_id, {})
             partner_typing = any(uid != user_id and is_typing for uid, is_typing in typing_info.items())
             partner_user = next((u for u in db.get("users", []) if u.get("couple_id") == couple_id and u.get("id") != user_id), None)
@@ -709,7 +832,16 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"status": "success", "notifications": filtered[:30]}).encode("utf-8"))
 
         elif path == "/api/account/export-data":
-            user_id = query.get("user_id", [""])[0]
+            sess, err = auth_security_module.verify_user_session_token(self, db)
+            if not sess:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err or "Authentication required to export personal data."}).encode("utf-8"))
+                return
+            user_id = query.get("user_id", [""])[0] or sess.get("user_id")
+            if user_id != sess.get("user_id"):
+                self._set_headers(403)
+                self.wfile.write(json.dumps({"error": "You can only export your own personal data."}).encode("utf-8"))
+                return
             user = next((u for u in db.get("users", []) if u.get("id") == user_id), None)
             if not user:
                 self._set_headers(404)
@@ -729,7 +861,16 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"status": "success", "export": export_payload}).encode("utf-8"))
 
         elif path == "/api/account/sessions":
-            user_id = query.get("user_id", [""])[0]
+            sess, err = auth_security_module.verify_user_session_token(self, db)
+            if not sess:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err or "Authentication required to view active sessions."}).encode("utf-8"))
+                return
+            user_id = query.get("user_id", [""])[0] or sess.get("user_id")
+            if user_id != sess.get("user_id"):
+                self._set_headers(403)
+                self.wfile.write(json.dumps({"error": "You can only view your own active sessions."}).encode("utf-8"))
+                return
             auth_h = (self.headers.get("Authorization") or "").strip()
             cur_tok = auth_h[7:].strip() if auth_h.startswith("Bearer ") else None
             sessions = auth_security_module.get_user_sessions_list(db, user_id, current_token=cur_tok)
@@ -824,8 +965,18 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self._set_headers(503)
             self.wfile.write(json.dumps({"error": "We are experiencing a temporary service issue. Please try again later."}).encode("utf-8"))
             return
+
+        if not admin_config_module.enforce_route_feature(
+            path, db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+        ):
+            return
         data = self._read_json()
         now_iso = datetime.utcnow().isoformat() + "Z"
+
+        if not admin_config_module.enforce_route_feature(
+            path, db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+        ):
+            return
 
         # 0A. DEDICATED ADMIN LOGIN
         if path == "/api/admin/login":
@@ -1019,7 +1170,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     "last_sent_ts": time.time(),
                     "admin_id": matching["id"]
                 }
-                send_email_otp(db, target_email, otp, purpose="password_reset", recipient_name=matching["name"])
+                send_email_otp(db, target_email, otp, purpose="password_reset", recipient_name=matching["name"], usage_category="admin_recovery")
                 save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({
@@ -1126,12 +1277,22 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     }).encode("utf-8"))
                     return
 
-            ok_rl, rl_wait = email_otp_module.check_rate_limit(f"reg:{email}:{ip}", max_requests=6, window_seconds=900)
+            ok_rl, rl_wait = email_otp_module.check_rate_limit(f"reg:{email}:{ip}", max_requests=6, window_seconds=900, db=db)
             if not ok_rl:
+                save_db(db)
                 self._set_headers(429)
                 self.wfile.write(json.dumps({
                     "error": f"Too many OTP requests. Please try again in {rl_wait} seconds.",
                     "retry_after_seconds": rl_wait
+                }).encode("utf-8"))
+                return
+
+            ok_q, q_err, q_wait = email_otp_module.check_email_quota(db)
+            if not ok_q:
+                self._set_headers(429)
+                self.wfile.write(json.dumps({
+                    "error": q_err,
+                    "retry_after_seconds": q_wait
                 }).encode("utf-8"))
                 return
 
@@ -1152,10 +1313,11 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "created_at": now.isoformat() + "Z",
                 "expires_at": expires_at,
                 "last_sent_ts": time.time(),
-                "attempts": 0
+                "attempts": 0,
+                "resend_count": 0
             }
 
-            delivered, outbox_entry, mail_err = send_email_otp(db, email, otp, purpose="verification", recipient_name=name)
+            delivered, outbox_entry, mail_err = send_email_otp(db, email, otp, purpose="verification", recipient_name=name, usage_category="registration")
             save_db(db)
             if not delivered:
                 self._set_headers(503)
@@ -1217,54 +1379,49 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": msg, "attempts_remaining": remaining}).encode("utf-8"))
                 return
 
-            # OTP Valid! Activate verified account
-            user_id = f"u{len(db['users']) + 1}"
-            invite_code = gen_code("SOUL")
-            social_accounts = []
-            if pending.get("social_provider") and pending.get("social_account"):
-                social_accounts.append({
-                    "provider": pending["social_provider"],
-                    "account": pending["social_account"],
-                    "connected_at": datetime.utcnow().isoformat() + "Z"
-                })
-            new_user = {
-                "id": user_id,
-                "name": pending["name"],
-                "email": email,
-                "partner": pending["partner_name"],
-                "role": "Verified App User",
-                "is_verified": True,
-                "is_active": True,
-                "invite_code": invite_code,
-                "password_hash": pending["password_hash"],
-                "social_provider": pending.get("social_provider") or "",
-                "social_account": pending.get("social_account") or "",
-                "social_accounts": social_accounts,
-                "created_at": datetime.utcnow().isoformat() + "Z",
-                "last_active": "Just now",
-                "source": "Mobile App"
-            }
-            db["users"].insert(0, new_user)
+            # OTP Valid! Activate verified account atomically
+            with DB_LOCK:
+                if any(u.get("email") == email for u in db["users"]):
+                    db["unverified_users"].pop(email, None)
+                    save_db(db)
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": "Account is already verified. Please sign in."}).encode("utf-8"))
+                    return
 
-            couple_id = f"c{len(db['couples']) + 1}"
-            new_couple = {
-                "id": couple_id,
-                "name": f"{pending['name']} & {pending['partner_name']}",
-                "p1": pending['name'],
-                "p2": pending['partner_name'],
-                "p1_id": user_id,
-                "p2_id": None,
-                "code": invite_code,
-                "days": 1,
-                "status": "Waiting for Partner",
-                "created_at": datetime.utcnow().isoformat() + "Z"
-            }
-            new_user["couple_id"] = couple_id
-            db["couples"].insert(0, new_couple)
+                user_id = f"u{len(db['users']) + 1}_{int(time.time())}"
+                invite_code = gen_code("SOUL")
+                while any(u.get("invite_code") == invite_code for u in db["users"]):
+                    invite_code = gen_code("SOUL")
 
-            del db["unverified_users"][email]
-            self.log_audit(db, email, "EMAIL_VERIFIED", email, "User email verified via OTP and account activated")
-            save_db(db)
+                social_accounts = []
+                if pending.get("social_provider") and pending.get("social_account"):
+                    social_accounts.append({
+                        "provider": pending["social_provider"],
+                        "account": pending["social_account"],
+                        "connected_at": datetime.utcnow().isoformat() + "Z"
+                    })
+                new_user = {
+                    "id": user_id,
+                    "name": pending["name"],
+                    "email": email,
+                    "partner": None,
+                    "couple_id": None,
+                    "role": "Verified App User",
+                    "is_verified": True,
+                    "is_active": True,
+                    "invite_code": invite_code,
+                    "password_hash": pending["password_hash"],
+                    "social_provider": pending.get("social_provider") or "",
+                    "social_account": pending.get("social_account") or "",
+                    "social_accounts": social_accounts,
+                    "created_at": datetime.utcnow().isoformat() + "Z",
+                    "last_active": "Just now",
+                    "source": "Mobile App"
+                }
+                db["users"].insert(0, new_user)
+                db["unverified_users"].pop(email, None)
+                self.log_audit(db, email, "EMAIL_VERIFIED", email, "User email verified via OTP and account activated")
+                save_db(db)
 
             safe_user = dict(new_user)
             safe_user.pop("password_hash", None)
@@ -1274,7 +1431,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "status": "success",
                 "message": "Email verified and account activated! You may now sign in.",
                 "user": safe_user,
-                "couple": new_couple
+                "couple": None
             }).encode("utf-8"))
 
         # 3. RESEND REGISTRATION OTP
@@ -1298,12 +1455,29 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 }).encode("utf-8"))
                 return
 
-            ok_rl, rl_wait = email_otp_module.check_rate_limit(f"reg:{email}:{ip}", max_requests=6, window_seconds=900)
+            if pending.get("resend_count", 0) >= cfg["otp_max_resends"]:
+                self._set_headers(429)
+                self.wfile.write(json.dumps({
+                    "error": "Maximum OTP resend limit reached for this registration. Please register again later."
+                }).encode("utf-8"))
+                return
+
+            ok_rl, rl_wait = email_otp_module.check_rate_limit(f"reg:{email}:{ip}", max_requests=6, window_seconds=900, db=db)
             if not ok_rl:
+                save_db(db)
                 self._set_headers(429)
                 self.wfile.write(json.dumps({
                     "error": f"Too many OTP requests. Please try again in {rl_wait} seconds.",
                     "retry_after_seconds": rl_wait
+                }).encode("utf-8"))
+                return
+
+            ok_q, q_err, q_wait = email_otp_module.check_email_quota(db)
+            if not ok_q:
+                self._set_headers(429)
+                self.wfile.write(json.dumps({
+                    "error": q_err,
+                    "retry_after_seconds": q_wait
                 }).encode("utf-8"))
                 return
 
@@ -1316,8 +1490,9 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             pending["expires_at"] = expires_at
             pending["last_sent_ts"] = time.time()
             pending["attempts"] = 0
+            pending["resend_count"] = pending.get("resend_count", 0) + 1
 
-            delivered, outbox_entry, mail_err = send_email_otp(db, email, otp, purpose="verification", recipient_name=pending.get("name", "Partner"))
+            delivered, outbox_entry, mail_err = send_email_otp(db, email, otp, purpose="verification", recipient_name=pending.get("name", "Partner"), usage_category="resend")
             save_db(db)
             if not delivered:
                 self._set_headers(503)
@@ -1411,9 +1586,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 4B. VERIFIED GOOGLE SOCIAL LOGIN (Requires genuine Google ID token)
         elif path == "/api/auth/social":
+            if not admin_config_module.enforce_feature(db, "google_signin", lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))):
+                return
             provider = (data.get("provider") or "google").strip().lower()
             id_token = (data.get("id_token") or "").strip()
-            partner_name = (data.get("partner") or "Partner").strip()
 
             if provider != "google":
                 self._set_headers(501)
@@ -1445,42 +1621,51 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 u["last_active"] = "Just now"
                 if not u.get("invite_code"):
                     u["invite_code"] = gen_code("SOUL")
+                if not u.get("avatar_url") and claims.get("picture"):
+                    u["avatar_url"] = claims["picture"]
                 accounts = u.setdefault("social_accounts", [])
                 if not any(a.get("provider") == provider and a.get("account") == social_handle for a in accounts):
                     accounts.append({"provider": provider, "account": social_handle, "connected_at": now_iso})
                 u["social_provider"] = provider
                 u["social_account"] = social_handle
+                profile_completed = bool(u.get("profile_completed", True))
                 self.log_audit(db, email, "SOCIAL_LOGIN", provider, f"Signed in via {provider} ({social_handle})")
                 token, sess = auth_security_module.create_user_session(db, u, device_label="SoulSync Google Sign-In", ip_addr=ip)
                 save_db(db)
                 safe_u = dict(u)
                 safe_u.pop("password_hash", None)
+                safe_u["profile_completed"] = profile_completed
                 self._set_headers(200)
                 self.wfile.write(json.dumps({
                     "status": "success",
                     "message": f"Signed in with {provider.title()}!",
+                    "is_new_user": False,
+                    "profile_completed": profile_completed,
                     "token": token,
                     "session": sess,
                     "user": safe_u
                 }).encode("utf-8"))
                 return
 
-            # Promote pending unverified user if exists, or create new verified user
+            # Promote pending unverified user if exists, or create new verified user (NO fake half-couple)
             pending = db.get("unverified_users", {}).pop(email, None)
             user_id = f"u{len(db['users']) + 1}"
             invite_code = gen_code("SOUL")
             final_name = pending["name"] if pending else name
-            final_partner = pending["partner_name"] if pending else partner_name
             pw_hash = pending["password_hash"] if pending else hash_pw(f"social_{provider}_{email}_{now_iso}")
 
             new_user = {
                 "id": user_id,
                 "name": final_name,
                 "email": email,
-                "partner": final_partner,
+                "avatar_url": claims.get("picture"),
+                "couple_id": None,
+                "partner": None,
                 "role": "Verified App User",
                 "is_verified": True,
                 "is_active": True,
+                "profile_completed": False,
+                "terms_accepted": False,
                 "invite_code": invite_code,
                 "password_hash": pw_hash,
                 "social_provider": provider,
@@ -1492,22 +1677,6 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             }
             db["users"].insert(0, new_user)
 
-            couple_id = f"c{len(db['couples']) + 1}"
-            new_couple = {
-                "id": couple_id,
-                "name": f"{final_name} & {final_partner}",
-                "p1": final_name,
-                "p2": final_partner,
-                "p1_id": user_id,
-                "p2_id": None,
-                "code": invite_code,
-                "days": 1,
-                "status": "Waiting for Partner",
-                "created_at": now_iso
-            }
-            new_user["couple_id"] = couple_id
-            db["couples"].insert(0, new_couple)
-
             self.log_audit(db, email, "SOCIAL_REGISTER", provider, f"Registered & verified via {provider} ({social_handle})")
             token, sess = auth_security_module.create_user_session(db, new_user, device_label="SoulSync Google Sign-In", ip_addr=ip)
             save_db(db)
@@ -1518,10 +1687,12 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({
                 "status": "success",
                 "message": f"Account connected with {provider.title()}!",
+                "is_new_user": True,
+                "profile_completed": False,
                 "token": token,
                 "session": sess,
                 "user": safe_u,
-                "couple": new_couple
+                "couple": None
             }).encode("utf-8"))
 
         # 5. FORGOT PASSWORD REQUEST OTP (Separate verification challenge)
@@ -1547,12 +1718,22 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     }).encode("utf-8"))
                     return
 
-            ok_rl, rl_wait = email_otp_module.check_rate_limit(f"reset:{email}:{ip}", max_requests=6, window_seconds=900)
+            ok_rl, rl_wait = email_otp_module.check_rate_limit(f"reset:{email}:{ip}", max_requests=6, window_seconds=900, db=db)
             if not ok_rl:
+                save_db(db)
                 self._set_headers(429)
                 self.wfile.write(json.dumps({
                     "error": f"Too many password reset requests. Please try again in {rl_wait} seconds.",
                     "retry_after_seconds": rl_wait
+                }).encode("utf-8"))
+                return
+
+            ok_q, q_err, q_wait = email_otp_module.check_email_quota(db)
+            if not ok_q:
+                self._set_headers(429)
+                self.wfile.write(json.dumps({
+                    "error": q_err,
+                    "retry_after_seconds": q_wait
                 }).encode("utf-8"))
                 return
 
@@ -1571,7 +1752,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     "attempts": 0,
                     "user_id": u["id"]
                 }
-                delivered, _, mail_err = send_email_otp(db, email, otp, purpose="password_reset", recipient_name=u.get("name", "Partner"))
+                delivered, _, mail_err = send_email_otp(db, email, otp, purpose="password_reset", recipient_name=u.get("name", "Partner"), usage_category="forgot_password")
                 save_db(db)
                 if not delivered:
                     self._set_headers(503)
@@ -1676,10 +1857,15 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 8. ADMIN PASSWORD RESET & MANAGEMENT
         elif path == "/api/admin/reset-password":
+            admin_acc, err = verify_admin_session(self, db)
+            if not admin_acc:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
             user_id = data.get("user_id")
             email = (data.get("email") or "").strip().lower()
-            new_password = data.get("new_password")
-            admin_user = data.get("admin") or "Admin"
+            new_password = data.get("new_password") or ""
+            admin_user = admin_acc.get("email", "Admin")
 
             matching = [u for u in db["users"] if (user_id and u.get("id") == user_id) or (email and u.get("email") == email)]
             if not matching:
@@ -1695,22 +1881,51 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 return
 
             u["password_hash"] = hash_pw(new_password)
+            u["updated_at"] = now_iso
+            auth_security_module.revoke_user_sessions(db, u["id"])
             self.log_audit(db, admin_user, "ADMIN_PASSWORD_RESET", u["email"], "Administrative password reset performed")
             save_db(db)
 
             self._set_headers(200)
             self.wfile.write(json.dumps({
                 "status": "success",
-                "message": f"Password for {u['name']} ({u['email']}) has been successfully updated by Admin."
+                "message": f"Password for {u['name']} ({u['email']}) has been successfully updated."
             }).encode("utf-8"))
 
-        # 9. ADMIN CREATE USER
+        # 9. ADMIN CREATE USER (SYNCHRONIZED WITH USER APP VALIDATIONS)
         elif path == "/api/users":
+            admin_acc, err = verify_admin_session(self, db)
+            if not admin_acc:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
             name = (data.get("name") or "").strip()
             email = (data.get("email") or "").strip().lower()
-            partner = (data.get("partner") or "Partner").strip()
-            password = data.get("password") or "SoulSync@2024!"
+            password = data.get("password") or ""
             source = data.get("source") or "Admin Panel"
+            partner_nickname = (data.get("partner_nickname") or "").strip()
+            bio = (data.get("bio") or "").strip()
+            timezone_str = (data.get("timezone") or "").strip()
+            anniversary_date = (data.get("anniversary_date") or "").strip()
+            is_verified = bool(data.get("is_verified", True))
+            is_active = bool(data.get("is_active", True))
+            role = (data.get("role") or "Verified App User").strip()
+
+            ok_name, name_err = validate_display_name(name)
+            if not ok_name:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": name_err}).encode("utf-8"))
+                return
+            ok_email, email_err = validate_email(email)
+            if not ok_email:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": email_err}).encode("utf-8"))
+                return
+            ok_date, date_err = validate_optional_date(anniversary_date)
+            if not ok_date:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": date_err}).encode("utf-8"))
+                return
 
             existing = [u for u in db["users"] if u.get("email") == email]
             if existing:
@@ -1724,25 +1939,33 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": pw_err}).encode("utf-8"))
                 return
 
-            user_id = f"u{len(db['users']) + 1}"
+            user_id = f"u{len(db['users']) + 1}_{int(time.time())}"
             invite_code = gen_code("SOUL")
+            while any(u.get("invite_code") == invite_code for u in db["users"]):
+                invite_code = gen_code("SOUL")
+
             new_user = {
                 "id": user_id,
                 "name": name,
                 "email": email,
                 "partner": None,
+                "partner_nickname": partner_nickname,
+                "bio": bio,
+                "timezone": timezone_str,
+                "anniversary_date": anniversary_date[:10] if anniversary_date else "",
                 "couple_id": None,
-                "role": "Verified App User",
-                "is_verified": True,
-                "is_active": True,
+                "role": role,
+                "is_verified": is_verified,
+                "is_active": is_active,
                 "invite_code": invite_code,
                 "password_hash": hash_pw(password),
-                "created_at": datetime.utcnow().isoformat() + "Z",
+                "created_at": now_iso,
+                "updated_at": now_iso,
                 "last_active": "Just now",
                 "source": source
             }
             db["users"].insert(0, new_user)
-            self.log_audit(db, "Admin", "CREATE_USER", email, f"Created user {name} with code {invite_code}")
+            self.log_audit(db, admin_acc.get("email", "Admin"), "CREATE_USER", email, f"Created user {name} with code {invite_code}")
             save_db(db)
 
             safe_u = dict(new_user)
@@ -1751,11 +1974,134 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self._set_headers(201)
             self.wfile.write(json.dumps({
                 "status": "success",
-                "message": f"User {name} successfully created and eligible for mobile login.",
+                "message": f"User {name} created successfully.",
                 "user": safe_u,
-                "couple": None,
-                "temporary_password": password
+                "couple": None
             }).encode("utf-8"))
+
+        # 9B. ADMIN UPDATE USER
+        elif path == "/api/admin/users/update":
+            admin_acc, err = verify_admin_session(self, db)
+            if not admin_acc:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            uid = data.get("user_id")
+            u = next((x for x in db["users"] if x.get("id") == uid), None)
+            if not u:
+                self._set_headers(404)
+                self.wfile.write(json.dumps({"error": "User not found."}).encode("utf-8"))
+                return
+            if "name" in data:
+                ok_name, name_err = validate_display_name(data["name"])
+                if not ok_name:
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": name_err}).encode("utf-8"))
+                    return
+                u["name"] = data["name"].strip()
+            if "email" in data:
+                new_email = (data["email"] or "").strip().lower()
+                ok_email, email_err = validate_email(new_email)
+                if not ok_email:
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": email_err}).encode("utf-8"))
+                    return
+                if any(x.get("email") == new_email and x.get("id") != uid for x in db["users"]):
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": "Another user already uses this email."}).encode("utf-8"))
+                    return
+                u["email"] = new_email
+            if "anniversary_date" in data:
+                ok_d, d_err = validate_optional_date(data["anniversary_date"])
+                if not ok_d:
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": d_err}).encode("utf-8"))
+                    return
+                u["anniversary_date"] = (data["anniversary_date"] or "").strip()[:10]
+            for fld in ("bio", "partner_nickname", "timezone", "avatar_url", "role"):
+                if fld in data and data[fld] is not None:
+                    u[fld] = str(data[fld]).strip()
+            if "is_verified" in data:
+                u["is_verified"] = bool(data["is_verified"])
+            if "is_active" in data:
+                u["is_active"] = bool(data["is_active"])
+                if not u["is_active"]:
+                    auth_security_module.revoke_user_sessions(db, uid)
+            u["updated_at"] = now_iso
+            self.log_audit(db, admin_acc.get("email", "Admin"), "UPDATE_USER", u["email"], "Updated user details/status")
+            save_db(db)
+            safe_u = dict(u)
+            safe_u.pop("password_hash", None)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "user": safe_u}).encode("utf-8"))
+
+        # 9C. ADMIN DELETE USER
+        elif path == "/api/admin/users/delete":
+            admin_acc, err = verify_admin_session(self, db, required_role="Superadmin")
+            if not admin_acc:
+                self._set_headers(403 if "Superadmin" in (err or "") else 401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            uid = data.get("user_id")
+            u = next((x for x in db["users"] if x.get("id") == uid), None)
+            if not u:
+                self._set_headers(404)
+                self.wfile.write(json.dumps({"error": "User not found."}).encode("utf-8"))
+                return
+            cid = u.get("couple_id")
+            if cid:
+                for c in db.get("couples", []):
+                    if c.get("id") == cid:
+                        c["status"] = "Disconnected"
+                for other in db["users"]:
+                    if other.get("couple_id") == cid and other.get("id") != uid:
+                        other["couple_id"] = None
+                        other["partner"] = None
+            auth_security_module.revoke_user_sessions(db, uid)
+            db["users"] = [x for x in db["users"] if x.get("id") != uid]
+            self.log_audit(db, admin_acc.get("email", "Admin"), "DELETE_USER", u["email"], "Deleted user account")
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "message": "User deleted."}).encode("utf-8"))
+
+        # 9D. ADMIN UPDATE / UNPAIR COUPLE
+        elif path == "/api/admin/couples/update":
+            admin_acc, err = verify_admin_session(self, db)
+            if not admin_acc:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            cid = data.get("couple_id")
+            c = next((x for x in db.get("couples", []) if x.get("id") == cid), None)
+            if not c:
+                self._set_headers(404)
+                self.wfile.write(json.dumps({"error": "Couple space not found."}).encode("utf-8"))
+                return
+            if "name" in data and (data["name"] or "").strip():
+                c["name"] = data["name"].strip()
+            if "relationship_start_date" in data:
+                ok_d, d_err = validate_optional_date(data["relationship_start_date"])
+                if not ok_d:
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": d_err}).encode("utf-8"))
+                    return
+                rel = (data["relationship_start_date"] or "").strip()[:10]
+                c["relationship_start_date"] = rel or None
+                if rel:
+                    start_dt = datetime.strptime(rel, "%Y-%m-%d").date()
+                    c["days"] = max(1, (datetime.utcnow().date() - start_dt).days + 1)
+                else:
+                    c["days"] = None
+            if data.get("status") == "Disconnected":
+                c["status"] = "Disconnected"
+                for u in db["users"]:
+                    if u.get("couple_id") == cid:
+                        u["couple_id"] = None
+                        u["partner"] = None
+            self.log_audit(db, admin_acc.get("email", "Admin"), "UPDATE_COUPLE", cid, f"Updated couple {c.get('name')}")
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "couple": c}).encode("utf-8"))
 
         # 10. PARTNER CONNECTION - REQUEST
         elif path == "/api/couple/request":
@@ -1764,7 +2110,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             raw_code = (data.get("invite_code") or "").strip()
             if "soulsync://pair" in raw_code.lower() and "code=" in raw_code.lower():
                 try:
-                    raw_code = urllib.parse.parse_qs(urllib.parse.urlparse(raw_code).query).get("code", [""])[0]
+                    raw_code = parse_qs(urlparse(raw_code).query).get("code", [""])[0]
                 except Exception:
                     pass
             target_code = raw_code.strip().upper()
@@ -1822,6 +2168,16 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 if existing_req:
                     self._set_headers(400)
                     self.wfile.write(json.dumps({"error": "A connection request is already pending with this partner."}).encode("utf-8"))
+                    return
+
+                # Check: Prevent simultaneous mutual request deadlock
+                reverse_req = [
+                    r for r in db["couple_requests"]
+                    if r.get("from_id") == target_user["id"] and r.get("target_id") == requester["id"] and r.get("status") == "pending"
+                ]
+                if reverse_req:
+                    self._set_headers(409)
+                    self.wfile.write(json.dumps({"error": f"{target_user['name']} already sent you a connection request! Please accept it on your Home screen."}).encode("utf-8"))
                     return
 
                 req_obj = {
@@ -1896,6 +2252,13 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 u1["partner"] = u2["name"]
                 u2["couple_id"] = couple_id
                 u2["partner"] = u1["name"]
+                u2["invite_code"] = gen_code()
+                for r in db.get("couple_requests", []):
+                    if r is not req and r.get("status") == "pending" and (
+                        r.get("from_id") in (u1["id"], u2["id"]) or
+                        r.get("target_id") in (u1["id"], u2["id"])
+                    ):
+                        r["status"] = "cancelled"
                 save_db(db)
 
             self._set_headers(200)
@@ -1907,12 +2270,18 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 11B. PARTNER CONNECTION - QR DIRECT CONNECT (ATOMIC)
         elif path == "/api/couple/qr-connect":
-            requester_id = data.get("user_id")
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            sess, _ = auth_security_module.verify_user_session_token(self, db) if auth_h else (None, None)
+            requester_id = data.get("user_id") or (sess.get("user_id") if sess else None)
+            if sess and requester_id != sess.get("user_id"):
+                self._set_headers(403)
+                self.wfile.write(json.dumps({"error": "Unauthorized partner pairing attempt."}).encode("utf-8"))
+                return
             raw_qr = (data.get("qr_data") or data.get("invite_code") or "").strip()
             target_code = ""
             if raw_qr.lower().startswith("soulsync://pair"):
                 try:
-                    target_code = urllib.parse.parse_qs(urllib.parse.urlparse(raw_qr).query).get("code", [""])[0].strip().upper()
+                    target_code = parse_qs(urlparse(raw_qr).query).get("code", [""])[0].strip().upper()
                 except Exception:
                     target_code = ""
             elif raw_qr.upper().startswith("SOUL-"):
@@ -2062,7 +2431,13 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 11E. DISCONNECT / UNPAIR COUPLE
         elif path == "/api/couple/disconnect":
-            user_id = data.get("user_id")
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            sess, _ = auth_security_module.verify_user_session_token(self, db) if auth_h else (None, None)
+            user_id = data.get("user_id") or (sess.get("user_id") if sess else None)
+            if sess and user_id != sess.get("user_id"):
+                self._set_headers(403)
+                self.wfile.write(json.dumps({"error": "You can only disconnect your own partner connection."}).encode("utf-8"))
+                return
             with DB_LOCK:
                 user = next((u for u in db["users"] if u.get("id") == user_id), None)
                 if not user or not user.get("couple_id"):
@@ -2077,6 +2452,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     if u.get("couple_id") == cid:
                         u["couple_id"] = None
                         u["partner"] = None
+                        sess = db.get("safety_sessions", {}).get(u.get("id"))
+                        if sess:
+                            sess["status"] = "stopped"
+                            sess["driving_mode"] = False
                 save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", "message": "Partner disconnected."}).encode("utf-8"))
@@ -2122,6 +2501,12 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "message": "Mood recorded successfully!" if is_private else "Mood shared with your partner!",
                 "mood": mood_entry
             }).encode("utf-8"))
+
+        elif phase5_module.handle_phase5_post(
+            self, path, data, db, save_db, lambda h, d: verify_admin_session(h, d)[0],
+            lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8"))),
+        ):
+            return
 
         # 14. MEMORIES VAULT
         elif path == "/api/memories":
@@ -2266,91 +2651,145 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 19. DAILY QUESTIONS CMS
         elif path == "/api/questions":
-            q_text = data.get("q", "")
-            cat = data.get("cat", "Romance")
+            admin_acc, err = verify_admin_session(self, db)
+            if not admin_acc:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            q_text = (data.get("q") or "").strip()
+            if not q_text:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Question text is required."}).encode("utf-8"))
+                return
+            cat = (data.get("cat") or "Romance").strip()
+            date_lbl = (data.get("date") or "Today").strip()
+            status_lbl = (data.get("status") or "Active 🟢").strip()
             new_q = {
-                "id": f"q{len(db['questions']) + 1}",
-                "date": "Today",
-                "q": f'"{q_text}"',
+                "id": f"q{len(db['questions']) + 1}_{int(time.time())}",
+                "date": date_lbl,
+                "q": q_text,
                 "cat": cat,
-                "rate": "Active",
-                "status": "Active 🟢"
+                "rate": "0%",
+                "status": status_lbl
             }
             db["questions"].insert(0, new_q)
+            self.log_audit(db, admin_acc.get("email", "Admin"), "CREATE_QUESTION", new_q["id"], q_text[:60])
             save_db(db)
             self._set_headers(201)
             self.wfile.write(json.dumps({"status": "success", "question": new_q}).encode("utf-8"))
 
-
-        # CHAT: SEND MESSAGE
-        elif path == "/api/chat/messages":
-            couple_id = data.get("couple_id")
-            sender_id = data.get("sender_id")
-            sender_name = data.get("sender_name", "Partner")
-            content = data.get("content", "")
-            media_type = data.get("media_type", "text")
-            media_url = data.get("media_url")
-            voice_duration = data.get("voice_duration")
-            reply_to_id = data.get("reply_to_id")
-            reply_preview = data.get("reply_preview")
-
-            if not content and not media_url:
-                self._set_headers(400)
-                self.wfile.write(json.dumps({"error": "Message content or media required"}).encode("utf-8"))
+        elif path == "/api/admin/questions/update":
+            admin_acc, err = verify_admin_session(self, db)
+            if not admin_acc:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
                 return
-
-            new_msg = {
-                "id": f"msg_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{random.randint(100, 999)}",
-                "couple_id": couple_id,
-                "sender_id": sender_id,
-                "sender_name": sender_name,
-                "content": content,
-                "media_type": media_type,
-                "media_url": media_url,
-                "voice_duration": voice_duration,
-                "reply_to_id": reply_to_id,
-                "reply_preview": reply_preview,
-                "reactions": {},
-                "is_read": False,
-                "delivered": True,
-                "created_at": datetime.utcnow().isoformat() + "Z"
-            }
-            db.setdefault("chat_messages", []).append(new_msg)
-            
-            # Record streak activity
-            if couple_id:
-                s_dict = db.setdefault("streaks", {}).setdefault(couple_id, {
-                    "couple_id": couple_id,
-                    "current_streak": 0,
-                    "longest_streak": 0,
-                    "freeze_tokens": 0,
-                    "last_active": datetime.utcnow().strftime("%Y-%m-%d"),
-                    "milestone": "Day 1 Spark ✨",
-                    "history": []
-                })
-                today_str = datetime.utcnow().strftime("%Y-%m-%d")
-                if today_str not in s_dict["history"]:
-                    s_dict["history"].append(today_str)
-                    s_dict["current_streak"] = s_dict.get("current_streak", 0) + 1
-                    if s_dict["current_streak"] > s_dict.get("longest_streak", 0):
-                        s_dict["longest_streak"] = s_dict["current_streak"]
-            
+            qid = data.get("id")
+            q_obj = next((x for x in db.get("questions", []) if x.get("id") == qid), None)
+            if not q_obj:
+                self._set_headers(404)
+                self.wfile.write(json.dumps({"error": "Question not found."}).encode("utf-8"))
+                return
+            if "q" in data:
+                qt = (data["q"] or "").strip()
+                if not qt:
+                    self._set_headers(400)
+                    self.wfile.write(json.dumps({"error": "Question text cannot be empty."}).encode("utf-8"))
+                    return
+                q_obj["q"] = qt
+            for fld in ("cat", "date", "status"):
+                if fld in data and (data[fld] or "").strip():
+                    q_obj[fld] = data[fld].strip()
             save_db(db)
-            self._set_headers(201)
-            self.wfile.write(json.dumps({"status": "success", "message": new_msg}).encode("utf-8"))
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "question": q_obj}).encode("utf-8"))
+
+        elif path == "/api/admin/questions/delete":
+            admin_acc, err = verify_admin_session(self, db)
+            if not admin_acc:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            qid = data.get("id")
+            db["questions"] = [x for x in db.get("questions", []) if x.get("id") != qid]
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
+
+        elif path == "/api/admin/broadcast":
+            admin_acc, err = verify_admin_session(self, db)
+            if not admin_acc:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            title = (data.get("title") or "").strip()
+            body_txt = (data.get("body") or "").strip()
+            if not title or not body_txt:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Broadcast title and message body are required."}).encode("utf-8"))
+                return
+            sent_count = 0
+            for u in db.get("users", []):
+                if u.get("is_active", True):
+                    db.setdefault("notifications", []).insert(0, {
+                        "id": f"notif_{len(db.get('notifications', [])) + 1}",
+                        "user_id": u["id"],
+                        "title": title,
+                        "body": body_txt,
+                        "type": "broadcast",
+                        "is_read": False,
+                        "created_at": now_iso,
+                    })
+                    auth_security_module.send_fcm_push(db, u["id"], title, body_txt, category="general")
+                    sent_count += 1
+            b_entry = {
+                "id": f"bc_{int(time.time())}",
+                "title": title,
+                "body": body_txt,
+                "sent_by": admin_acc.get("email", "Admin"),
+                "recipients": sent_count,
+                "created_at": now_iso,
+            }
+            db.setdefault("broadcasts", []).insert(0, b_entry)
+            self.log_audit(db, admin_acc.get("email", "Admin"), "PUSH_BROADCAST", f"{sent_count} users", title)
+            save_db(db)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "broadcast": b_entry}).encode("utf-8"))
+
+
+        # CHAT: SEND MESSAGE (authenticated, couple-verified, idempotent)
+        elif path == "/api/chat/messages":
+            chat_media_module.handle_post_message(
+                self, db, data, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path == "/api/chat/edit":
+            chat_media_module.handle_edit_message(
+                self, db, data, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path == "/api/chat/upload-media":
+            chat_media_module.handle_upload_media(
+                self, db, data, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
 
         # CHAT: TOGGLE REACTION
         elif path == "/api/chat/reactions":
             msg_id = data.get("message_id")
-            user_id = data.get("user_id")
             emoji = data.get("emoji", "❤️")
-            
+
             msg = next((m for m in db.get("chat_messages", []) if m.get("id") == msg_id), None)
             if not msg:
                 self._set_headers(404)
                 self.wfile.write(json.dumps({"error": "Message not found"}).encode("utf-8"))
                 return
-            
+            auth_user, code, err = chat_media_module.verify_couple_access(self, db, msg.get("couple_id"))
+            if not auth_user:
+                self._set_headers(code)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            user_id = auth_user["id"]
+
             reactions = msg.setdefault("reactions", {})
             users_with_emoji = reactions.setdefault(emoji, [])
             if user_id in users_with_emoji:
@@ -2359,7 +2798,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     del reactions[emoji]
             else:
                 users_with_emoji.append(user_id)
-            
+
             save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", "reactions": reactions}).encode("utf-8"))
@@ -2367,7 +2806,12 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
         # CHAT: MARK READ
         elif path == "/api/chat/read":
             couple_id = data.get("couple_id")
-            reader_id = data.get("user_id")
+            auth_user, code, err = chat_media_module.verify_couple_access(self, db, couple_id)
+            if not auth_user:
+                self._set_headers(code)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            reader_id = auth_user["id"]
             for m in db.get("chat_messages", []):
                 if m.get("couple_id") == couple_id and m.get("sender_id") != reader_id:
                     m["is_read"] = True
@@ -2378,29 +2822,65 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
         # CHAT: TYPING INDICATOR
         elif path == "/api/chat/typing":
             couple_id = data.get("couple_id")
-            user_id = data.get("user_id")
-            is_typing = data.get("is_typing", False)
-            if couple_id and user_id:
-                db.setdefault("typing_status", {}).setdefault(couple_id, {})[user_id] = is_typing
-                save_db(db)
+            auth_user, code, err = chat_media_module.verify_couple_access(self, db, couple_id)
+            if not auth_user:
+                self._set_headers(code)
+                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                return
+            is_typing = bool(data.get("is_typing", False))
+            db.setdefault("typing_status", {}).setdefault(couple_id, {})[auth_user["id"]] = is_typing
+            save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
 
-        # CHAT: DELETE MESSAGE
+        # CHAT: DELETE MESSAGE (for_me or for_everyone)
         elif path == "/api/chat/delete":
-            msg_id = data.get("message_id")
-            user_id = data.get("user_id")
-            msg = next((m for m in db.get("chat_messages", []) if m.get("id") == msg_id), None)
-            if msg and msg.get("sender_id") == user_id:
-                msg["content"] = "🚫 This message was deleted"
-                msg["media_type"] = "text"
-                msg["media_url"] = None
-                save_db(db)
-                self._set_headers(200)
-                self.wfile.write(json.dumps({"status": "success", "message": msg}).encode("utf-8"))
-            else:
-                self._set_headers(403)
-                self.wfile.write(json.dumps({"error": "Unauthorized to delete message"}).encode("utf-8"))
+            chat_media_module.handle_delete_message(
+                self, db, data, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        # CALLING SIGNALING & CALL HISTORY
+        elif path == "/api/calls/initiate":
+            chat_media_module.handle_initiate_call(
+                self, db, data, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path == "/api/calls/signal":
+            chat_media_module.handle_call_signal(
+                self, db, data, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path == "/api/calls/respond":
+            chat_media_module.handle_call_respond(
+                self, db, data, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif path == "/api/calls/end":
+            chat_media_module.handle_call_end(
+                self, db, data, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            )
+
+        elif admin_config_module.handle_admin_config_post(
+            self, path, data, db, save_db, lambda h, d: verify_admin_session(h, d)[0],
+            lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8"))),
+        ):
+            return
+
+        elif phase7_module.handle_phase7_post(
+            self, path, data, db, save_db, lambda h, d: verify_admin_session(h, d)[0],
+            lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8"))),
+        ):
+            return
+
+        elif path.startswith("/api/quizzes") and quiz_module.handle_quiz_post(
+            self, path, data, db, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+        ):
+            return
+
+        elif path.startswith("/api/arcade") and arcade_module.handle_arcade_post(
+            self, path, data, db, save_db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+        ):
+            return
 
         # SAFETY & REPORTING
         elif path == "/api/safety/report":
@@ -2601,7 +3081,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     }).encode("utf-8"))
                     return
 
-            ok_rl, rl_wait = email_otp_module.check_rate_limit(f"chg:{user_id}:{ip}", max_requests=6, window_seconds=900)
+            ok_rl, rl_wait = email_otp_module.check_rate_limit(f"chg:{user_id}:{ip}", max_requests=6, window_seconds=900, db=db)
             if not ok_rl:
                 self._set_headers(429)
                 self.wfile.write(json.dumps({
@@ -2771,8 +3251,51 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", **updated_prefs}).encode("utf-8"))
 
+        elif path == "/api/account/complete-profile":
+            sess, err = auth_security_module.verify_user_session_token(self, db)
+            if not sess:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err or "Authentication required."}).encode("utf-8"))
+                return
+            name = (data.get("display_name") or data.get("name") or "").strip()
+            terms_accepted = bool(data.get("terms_accepted", False))
+            if len(name) < 2:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Please enter your full name (at least 2 characters)."}).encode("utf-8"))
+                return
+            if not terms_accepted:
+                self._set_headers(400)
+                self.wfile.write(json.dumps({"error": "Please accept the Terms of Service and Privacy Policy."}).encode("utf-8"))
+                return
+            user = next((u for u in db.get("users", []) if u.get("id") == sess.get("user_id")), None)
+            if not user:
+                self._set_headers(404)
+                self.wfile.write(json.dumps({"error": "User not found."}).encode("utf-8"))
+                return
+            user["name"] = name
+            user["display_name"] = name
+            if "avatar_url" in data:
+                user["avatar_url"] = data.get("avatar_url")
+            user["profile_completed"] = True
+            user["terms_accepted"] = True
+            user["terms_accepted_at"] = now_iso
+            save_db(db)
+            safe_u = dict(user)
+            safe_u.pop("password_hash", None)
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"status": "success", "user": safe_u}).encode("utf-8"))
+
         elif path == "/api/account/delete":
-            user_id = data.get("user_id")
+            sess, err = auth_security_module.verify_user_session_token(self, db)
+            if not sess:
+                self._set_headers(401)
+                self.wfile.write(json.dumps({"error": err or "Authentication required to delete account."}).encode("utf-8"))
+                return
+            user_id = data.get("user_id") or sess.get("user_id")
+            if user_id != sess.get("user_id"):
+                self._set_headers(403)
+                self.wfile.write(json.dumps({"error": "You can only delete your own account."}).encode("utf-8"))
+                return
             user = next((u for u in db.get("users", []) if u.get("id") == user_id), None)
             if not user:
                 self._set_headers(404)

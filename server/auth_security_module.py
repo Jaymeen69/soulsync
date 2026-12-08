@@ -176,7 +176,7 @@ def verify_google_id_token(id_token):
         raise ValueError("Google token audience mismatch.")
 
     name = (claims.get("name") or email.split("@")[0]).strip()
-    return {"email": email, "name": name, "sub": claims.get("sub", "")}
+    return {"email": email, "name": name, "sub": claims.get("sub", ""), "picture": claims.get("picture")}
 
 
 def get_user_preferences(db, user_id):

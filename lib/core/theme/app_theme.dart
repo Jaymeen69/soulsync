@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_colors.dart';
 import '../constants/app_typography.dart';
 
@@ -38,7 +39,7 @@ abstract final class AppTheme {
           onError: Colors.white,
         ),
         scaffoldBackgroundColor: AppColors.background,
-        fontFamily: 'Nunito',
+        fontFamily: GoogleFonts.plusJakartaSans().fontFamily,
         textTheme: _buildTextTheme(AppColors.textPrimary, AppColors.textSecondary),
         iconTheme: const IconThemeData(color: AppColors.textPrimary),
         appBarTheme: AppBarTheme(
@@ -63,14 +64,9 @@ abstract final class AppTheme {
             disabledForegroundColor: AppColors.textSecondary,
             minimumSize: const Size(0, 48),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(999),
             ),
-            textStyle: const TextStyle(
-              fontFamily: 'Nunito',
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.3,
-            ),
+            textStyle: AppTypography.labelLarge,
             elevation: 2,
             shadowColor: AppColors.primary.withValues(alpha: 0.35),
           ),
@@ -92,7 +88,7 @@ abstract final class AppTheme {
             disabledForegroundColor: AppColors.textHint,
             minimumSize: const Size(0, 48),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(999),
             ),
             side: const BorderSide(color: AppColors.primary, width: 1.5),
             textStyle: AppTypography.labelLarge,
@@ -153,11 +149,12 @@ abstract final class AppTheme {
           selectedColor: AppColors.primary,
           secondarySelectedColor: AppColors.primary,
           disabledColor: const Color(0xFFE9E2F6),
-          labelStyle: const TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w700,
-          ),
+          labelStyle: WidgetStateTextStyle.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) {
+              return const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700);
+            }
+            return const TextStyle(color: AppColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w700);
+          }),
           secondaryLabelStyle: const TextStyle(
             color: Colors.white,
             fontSize: 12.5,
@@ -204,11 +201,22 @@ abstract final class AppTheme {
         switchTheme: SwitchThemeData(
           thumbColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) return Colors.white;
-            return AppColors.textSecondary;
+            return const Color(0xFF564D70);
           }),
           trackColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) return AppColors.primary;
-            return const Color(0xFFDCD3EE);
+            return const Color(0xFFE3DBF2);
+          }),
+          trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) return AppColors.primary;
+            return const Color(0xFF9E8EC4);
+          }),
+          trackOutlineWidth: const WidgetStatePropertyAll(1.5),
+        ),
+        radioTheme: RadioThemeData(
+          fillColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) return AppColors.primary;
+            return AppColors.textSecondary;
           }),
         ),
         checkboxTheme: CheckboxThemeData(
@@ -243,19 +251,19 @@ abstract final class AppTheme {
         brightness: Brightness.dark,
         colorScheme: const ColorScheme.dark(
           primary: AppColors.primaryLight,
-          onPrimary: Color(0xFF1A0D33),
-          secondary: AppColors.accentLight,
-          onSecondary: Color(0xFF2D0A1B),
+          onPrimary: AppColors.onPrimaryDark,
+          secondary: AppColors.secondaryDark,
+          onSecondary: AppColors.onSecondaryDark,
           surface: AppColors.darkSurface,
           onSurface: AppColors.darkTextPrimary,
-          surfaceContainerHighest: AppColors.darkSurfaceVariant,
+          surfaceContainerHighest: AppColors.darkSurfaceHighest,
           onSurfaceVariant: AppColors.darkTextSecondary,
           outline: AppColors.darkBorder,
-          error: Color(0xFFFF6B63),
-          onError: Colors.white,
+          error: AppColors.errorDark,
+          onError: AppColors.onErrorDark,
         ),
         scaffoldBackgroundColor: AppColors.darkBackground,
-        fontFamily: 'Nunito',
+        fontFamily: GoogleFonts.plusJakartaSans().fontFamily,
         textTheme:
             _buildTextTheme(AppColors.darkTextPrimary, AppColors.darkTextSecondary),
         iconTheme: const IconThemeData(color: AppColors.darkTextPrimary),
@@ -275,43 +283,41 @@ abstract final class AppTheme {
         ),
         elevatedButtonTheme: ElevatedButtonThemeData(
           style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.primary,
-            foregroundColor: Colors.white,
-            disabledBackgroundColor: const Color(0xFF332357),
+            backgroundColor: AppColors.primaryLight,
+            foregroundColor: AppColors.onPrimaryDark,
+            disabledBackgroundColor: AppColors.darkSurfaceHighest,
             disabledForegroundColor: AppColors.darkTextHint,
             minimumSize: const Size(0, 48),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(999),
             ),
-            textStyle: const TextStyle(
-              fontFamily: 'Nunito',
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.3,
-            ),
-            elevation: 2,
+            textStyle: AppTypography.labelLarge,
+            elevation: 0,
           ),
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
-            backgroundColor: AppColors.primary,
-            foregroundColor: Colors.white,
-            disabledBackgroundColor: const Color(0xFF332357),
+            backgroundColor: AppColors.primaryLight,
+            foregroundColor: AppColors.onPrimaryDark,
+            disabledBackgroundColor: AppColors.darkSurfaceHighest,
             disabledForegroundColor: AppColors.darkTextHint,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(999),
             ),
           ),
         ),
         outlinedButtonTheme: OutlinedButtonThemeData(
           style: OutlinedButton.styleFrom(
-            foregroundColor: AppColors.primaryLight,
+            foregroundColor: AppColors.darkTextPrimary,
             disabledForegroundColor: AppColors.darkTextHint,
             minimumSize: const Size(0, 48),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(999),
             ),
-            side: const BorderSide(color: AppColors.primaryLight, width: 1.5),
+            side: BorderSide(
+              color: Colors.white.withValues(alpha: 0.18),
+              width: 1.5,
+            ),
             textStyle: AppTypography.labelLarge,
           ),
         ),
@@ -366,23 +372,23 @@ abstract final class AppTheme {
           ),
         ),
         chipTheme: ChipThemeData(
-          backgroundColor: AppColors.darkSurfaceVariant,
-          selectedColor: AppColors.primary,
-          secondarySelectedColor: AppColors.primary,
-          disabledColor: const Color(0xFF2B1E47),
+          backgroundColor: AppColors.darkSurfaceHigh,
+          selectedColor: AppColors.primaryLight,
+          secondarySelectedColor: AppColors.primaryLight,
+          disabledColor: AppColors.darkSurfaceLow,
           labelStyle: const TextStyle(
             color: AppColors.darkTextPrimary,
             fontSize: 12.5,
             fontWeight: FontWeight.w700,
           ),
           secondaryLabelStyle: const TextStyle(
-            color: Colors.white,
+            color: AppColors.onPrimaryDark,
             fontSize: 12.5,
             fontWeight: FontWeight.w700,
           ),
-          checkmarkColor: Colors.white,
+          checkmarkColor: AppColors.onPrimaryDark,
           side: const BorderSide(color: AppColors.darkBorder),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
         ),
         dialogTheme: DialogThemeData(
           backgroundColor: AppColors.darkSurface,
@@ -421,21 +427,34 @@ abstract final class AppTheme {
         ),
         switchTheme: SwitchThemeData(
           thumbColor: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) return Colors.white;
+            if (states.contains(WidgetState.selected)) {
+              return AppColors.onPrimaryDark;
+            }
             return AppColors.darkTextSecondary;
           }),
           trackColor: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) return AppColors.primary;
-            return AppColors.darkSurfaceVariant;
+            if (states.contains(WidgetState.selected)) return AppColors.primaryLight;
+            return AppColors.darkSurfaceLow;
+          }),
+          trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) return AppColors.primaryLight;
+            return AppColors.secondaryDark.withValues(alpha: 0.45);
+          }),
+          trackOutlineWidth: const WidgetStatePropertyAll(1.5),
+        ),
+        radioTheme: RadioThemeData(
+          fillColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) return AppColors.primaryLight;
+            return AppColors.darkTextSecondary;
           }),
         ),
         checkboxTheme: CheckboxThemeData(
           side: const BorderSide(color: AppColors.primaryLight, width: 2),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
-          checkColor: const WidgetStatePropertyAll(Colors.white),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          checkColor: const WidgetStatePropertyAll(AppColors.onPrimaryDark),
           fillColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) {
-              return AppColors.primary;
+              return AppColors.primaryLight;
             }
             return AppColors.darkInputFill;
           }),

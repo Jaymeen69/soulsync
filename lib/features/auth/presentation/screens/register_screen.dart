@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -122,17 +121,6 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
             ),
           ),
         ),
-        actions: [
-          if (kDebugMode)
-            Padding(
-              padding: const EdgeInsets.only(right: 14, top: 8),
-              child: IconButton(
-                icon: Icon(Icons.dns_outlined, size: 20, color: context.ssTextSecondary),
-                tooltip: 'Server Connection',
-                onPressed: () => showServerUrlDialog(context),
-              ),
-            ),
-        ],
       ),
       body: RomanticBackground(
         child: SafeArea(
@@ -149,21 +137,27 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                     children: [
                       // Header
                       Container(
-                        width: 76,
-                        height: 76,
+                        width: 80,
+                        height: 80,
+                        padding: const EdgeInsets.all(6),
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
+                          color: context.ssSurface,
+                          border: Border.all(
+                            color: context.ssPrimary.withValues(alpha: 0.3),
+                            width: 1.5,
+                          ),
                           boxShadow: [
                             BoxShadow(
-                              color: AppColors.romanticRose.withOpacity(0.35),
-                              blurRadius: 20,
+                              color: context.ssPrimary.withValues(alpha: 0.32),
+                              blurRadius: 24,
                               offset: const Offset(0, 6),
                             ),
                           ],
                         ),
                         child: ClipOval(
                           child: Image.asset(
-                            'assets/images/app_logo.png',
+                            'assets/images/soulsync_emblem.png',
                             fit: BoxFit.cover,
                           ),
                         ),
@@ -171,10 +165,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       const SizedBox(height: 18),
 
                       Text(
-                        'Create Account 💞',
+                        'Create Account',
                         style: AppTypography.displayMedium.copyWith(
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.5,
+                          color: context.ssTextPrimary,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -267,56 +260,6 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                             ),
                             const SizedBox(height: 16),
 
-                            // Optional Social Account Field (Google / Apple / Instagram / Other)
-                            Text(
-                              'Social Account (Optional)',
-                              style: AppTypography.labelLarge.copyWith(
-                                color: context.ssTextPrimary,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: kSocialProviders.map((p) {
-                                final id = p['id'] as String;
-                                final selected = _selectedSocialProvider == id;
-                                return ChoiceChip(
-                                  avatar: Icon(
-                                    p['icon'] as IconData,
-                                    size: 16,
-                                    color: selected ? Colors.white : context.ssPrimary,
-                                  ),
-                                  label: Text(p['label'] as String),
-                                  selected: selected,
-                                  selectedColor: AppColors.primary,
-                                  labelStyle: TextStyle(
-                                    color: selected ? Colors.white : context.ssTextPrimary,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                  backgroundColor: context.ssInputFill,
-                                  onSelected: (val) => setState(() {
-                                    _selectedSocialProvider = val ? id : null;
-                                  }),
-                                );
-                              }).toList(),
-                            ),
-                            if (_selectedSocialProvider != null) ...[
-                              const SizedBox(height: 12),
-                              SoulSyncTextField(
-                                label: '${_selectedSocialProvider![0].toUpperCase()}${_selectedSocialProvider!.substring(1)} Account',
-                                hint: 'e.g. your.name@gmail.com or @handle',
-                                controller: _socialAccountCtrl,
-                                prefixIcon: Icons.alternate_email_rounded,
-                                textInputAction: TextInputAction.done,
-                                onSubmitted: (_) => _register(),
-                              ),
-                            ],
-                            const SizedBox(height: 16),
-
                             InkWell(
                               onTap: () => setState(() => _agreedToTerms = !_agreedToTerms),
                               borderRadius: BorderRadius.circular(14),
@@ -376,8 +319,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       const SizedBox(height: 22),
 
                       Center(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        child: Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
                               'Already have an account? ',

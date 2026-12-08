@@ -24,7 +24,6 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
   final TextEditingController _moodNoteCtrl = TextEditingController();
 
   Map<String, dynamic>? _partnerLatestMood;
-  List<Map<String, dynamic>> _userMoodHistory = [];
 
   static const List<_PulseType> _pulseTypes = [
     _PulseType(name: 'Love', emoji: '❤️', icon: Icons.favorite_rounded, color: AppColors.pulseLove),
@@ -43,12 +42,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
     _MoodItem(label: 'Lonely', emoji: '😔', color: Color(0xFF5C6BC0)),
   ];
 
-  final List<String> _pulseHistory = [
-    'You sent "Thinking of You 💭" • 5m ago',
-    'Partner sent "Love ❤️" • 42m ago',
-    'Partner sent "Hug 🫂" • 2h ago',
-    'You sent "Kiss 💋" • Yesterday',
-  ];
+  final List<String> _pulseHistory = [];
 
   @override
   void initState() {
@@ -75,7 +69,6 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
         if (mounted) {
           setState(() {
             _partnerLatestMood = data['partner_latest'] as Map<String, dynamic>?;
-            _userMoodHistory = (data['user_history'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? [];
           });
         }
       }
@@ -84,6 +77,12 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
 
   Future<void> _sendPulse() async {
     final user = ref.read(currentUserProvider);
+    if (user == null || !user.isConnectedToPartner) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Connect with your partner first to send a Love Pulse.')),
+      );
+      return;
+    }
     final pulse = _pulseTypes[_selectedPulseIndex];
     HapticFeedback.heavyImpact();
 
@@ -96,28 +95,34 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
         Uri.parse('${AuthNotifier.apiBaseUrl}/api/pulse'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
-          'sender': user?.displayName ?? 'You',
-          'recipient': user?.partnerName ?? 'Partner',
+          'sender': user.displayName,
+          'recipient': user.partnerName ?? 'Partner',
           'type': '${pulse.name} ${pulse.emoji}',
         }),
       ).timeout(const Duration(seconds: 25));
 
       if (mounted) {
-        setState(() {
-          _pulseHistory.insert(0, 'You sent "${pulse.name} ${pulse.emoji}" • Just now');
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('✨ ${pulse.name} ${pulse.emoji} pulse delivered to your partner!'),
-            duration: const Duration(seconds: 2),
-            backgroundColor: pulse.color,
-          ),
-        );
+        if (res.statusCode == 200 || res.statusCode == 201) {
+          setState(() {
+            _pulseHistory.insert(0, 'You sent "${pulse.name} ${pulse.emoji}" • Just now');
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('✨ ${pulse.name} ${pulse.emoji} pulse delivered to your partner!'),
+              duration: const Duration(seconds: 2),
+              backgroundColor: pulse.color,
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Failed to deliver pulse. Please try again.')),
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Delivered pulse locally: ${pulse.name} ${pulse.emoji}')),
+          const SnackBar(content: Text('Unable to send pulse. Please check your internet connection.')),
         );
       }
     } finally {
@@ -127,16 +132,17 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
 
   Future<void> _submitMood() async {
     final user = ref.read(currentUserProvider);
+    if (user == null) return;
     final chosenMood = _moodItems[_selectedMoodIndex];
     setState(() => _isSavingMood = true);
 
     try {
-      await http.post(
+      final res = await http.post(
         Uri.parse('${AuthNotifier.apiBaseUrl}/api/mood'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
-          'user_id': user?.id ?? 'u1',
-          'couple_id': user?.coupleId ?? 'c1',
+          'user_id': user.id,
+          'couple_id': user.coupleId ?? '',
           'mood': chosenMood.label,
           'emoji': chosenMood.emoji,
           'note': _moodNoteCtrl.text.trim(),
@@ -145,22 +151,28 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
       ).timeout(const Duration(seconds: 25));
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              _isMoodPrivate
-                  ? '🔒 Private mood saved in personal journal.'
-                  : '✨ Mood "${chosenMood.label} ${chosenMood.emoji}" shared with ${user?.partnerName ?? "Partner"}!',
+        if (res.statusCode == 200 || res.statusCode == 201) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                _isMoodPrivate
+                    ? '🔒 Private mood saved in personal journal.'
+                    : '✨ Mood "${chosenMood.label} ${chosenMood.emoji}" shared with ${user.partnerName ?? "Partner"}!',
+              ),
             ),
-          ),
-        );
-        _moodNoteCtrl.clear();
-        _fetchMoodData();
+          );
+          _moodNoteCtrl.clear();
+          _fetchMoodData();
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Failed to save mood. Please try again.')),
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Mood recorded locally!')),
+          const SnackBar(content: Text('Unable to save mood. Please check your internet connection.')),
         );
       }
     } finally {
@@ -194,12 +206,12 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                 borderRadius: BorderRadius.circular(24),
                 boxShadow: [
                   BoxShadow(
-                    color: currentPulse.color.withOpacity(0.15),
-                    blurRadius: 20,
-                    offset: const Offset(0, 6),
+                    color: currentPulse.color.withValues(alpha: 0.18),
+                    blurRadius: 24,
+                    offset: const Offset(0, 8),
                   ),
                 ],
-                border: Border.all(color: currentPulse.color.withOpacity(0.3)),
+                border: Border.all(color: currentPulse.color.withValues(alpha: 0.35)),
               ),
               child: Column(
                 children: [
@@ -220,14 +232,14 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                       height: _isSendingPulse ? 130 : 110,
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
-                          colors: [currentPulse.color, currentPulse.color.withOpacity(0.75)],
+                          colors: [currentPulse.color, currentPulse.color.withValues(alpha: 0.75)],
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                         ),
                         shape: BoxShape.circle,
                         boxShadow: [
                           BoxShadow(
-                            color: currentPulse.color.withOpacity(0.4),
+                            color: currentPulse.color.withValues(alpha: 0.4),
                             blurRadius: _isSendingPulse ? 30 : 15,
                             spreadRadius: _isSendingPulse ? 6 : 2,
                           ),
@@ -408,19 +420,20 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
             ),
             const SizedBox(height: 10),
 
-            // Private vs Shared with Partner Switch (Rule: Private by default not exposed to partner or admin)
+            // Private vs Shared with Partner Switch (uses AppTheme.switchTheme for crisp Light & Dark visibility)
             Row(
               children: [
                 Switch(
                   value: _isMoodPrivate,
-                  activeColor: AppColors.primary,
                   onChanged: (val) => setState(() => _isMoodPrivate = val),
                 ),
-                Text(
-                  _isMoodPrivate ? 'Keep this mood private (Journal only 🔒)' : 'Share this mood with $partnerName 💞',
-                  style: AppTypography.bodySmall.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: _isMoodPrivate ? AppColors.warning : AppColors.primary,
+                Expanded(
+                  child: Text(
+                    _isMoodPrivate ? 'Keep this mood private (Journal only 🔒)' : 'Share this mood with $partnerName 💞',
+                    style: AppTypography.bodySmall.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: _isMoodPrivate ? AppColors.warning : context.ssPrimary,
+                    ),
                   ),
                 ),
               ],
@@ -436,7 +449,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
             const SizedBox(height: 28),
 
             // Pulse History Section
-            Text('Recent Activity', style: AppTypography.headlineSmall),
+            Text('Recent Activity', style: AppTypography.headlineSmall.copyWith(color: context.ssTextPrimary)),
             const SizedBox(height: 12),
             Container(
               decoration: BoxDecoration(
@@ -444,27 +457,37 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: context.ssBorder),
               ),
-              child: ListView.separated(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: _pulseHistory.length,
-                separatorBuilder: (_, __) => Divider(color: AppColors.primary.withOpacity(0.06), height: 1),
-                itemBuilder: (context, index) {
-                  final item = _pulseHistory[index];
-                  final isYou = item.startsWith('You');
-                  return ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: isYou ? AppColors.primary.withOpacity(0.1) : AppColors.accent.withOpacity(0.1),
-                      child: Icon(
-                        isYou ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                        color: isYou ? AppColors.primary : AppColors.accent,
-                        size: 18,
+              child: _pulseHistory.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Center(
+                        child: Text(
+                          'No pulses sent yet in this session.',
+                          style: TextStyle(color: context.ssTextSecondary, fontSize: 13),
+                        ),
                       ),
+                    )
+                  : ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: _pulseHistory.length,
+                      separatorBuilder: (_, __) => Divider(color: context.ssBorder, height: 1),
+                      itemBuilder: (context, index) {
+                        final item = _pulseHistory[index];
+                        final isYou = item.startsWith('You');
+                        return ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor: isYou ? context.ssPrimary.withValues(alpha: 0.14) : context.ssAccent.withValues(alpha: 0.14),
+                            child: Icon(
+                              isYou ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                              color: isYou ? context.ssPrimary : context.ssAccent,
+                              size: 18,
+                            ),
+                          ),
+                          title: Text(item, style: AppTypography.bodyMedium.copyWith(color: context.ssTextPrimary)),
+                        );
+                      },
                     ),
-                    title: Text(item, style: AppTypography.bodyMedium),
-                  );
-                },
-              ),
             ),
             const SizedBox(height: 24),
           ],

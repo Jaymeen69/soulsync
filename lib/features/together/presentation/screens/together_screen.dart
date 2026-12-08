@@ -6,9 +6,13 @@ import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../../core/services/app_config_service.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../shared/widgets/soulsync_button.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import 'custom_quiz_screen.dart';
+import 'game_arcade_screen.dart';
+import 'relationship_hub_screen.dart';
 
 class TogetherScreen extends ConsumerStatefulWidget {
   const TogetherScreen({super.key});
@@ -32,6 +36,7 @@ class _TogetherScreenState extends ConsumerState<TogetherScreen> {
   @override
   void initState() {
     super.initState();
+    AppConfigService.instance.sync();
     _fetchDailyQuestion();
   }
 
@@ -149,11 +154,8 @@ class _TogetherScreenState extends ConsumerState<TogetherScreen> {
                   const SizedBox(height: 14),
                   Text(
                     _dailyQuestionText,
-                    style: const TextStyle(
-                      fontFamily: 'Nunito',
+                    style: AppTypography.headlineSmall.copyWith(
                       color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 18),
@@ -197,8 +199,8 @@ class _TogetherScreenState extends ConsumerState<TogetherScreen> {
                           const Divider(color: Colors.white24, height: 20),
                           Text('$partnerName\'s Answer:', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                           const Text(
-                            '"Walking in the rain in Paris looking for that tiny bakery!"',
-                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontStyle: FontStyle.italic),
+                            'Waiting for your partner to answer today\'s question.',
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w500, fontStyle: FontStyle.italic),
                           ),
                         ],
                       ),
@@ -249,6 +251,87 @@ class _TogetherScreenState extends ConsumerState<TogetherScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 16),
+
+            // Custom Couple Quizzes & Multiplayer Game Arcade
+            Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CustomQuizScreen())),
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        gradient: AppColors.primaryGradient,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.quiz_rounded, color: Colors.white, size: 26),
+                          const SizedBox(height: 10),
+                          Text('Custom Quizzes', style: AppTypography.titleMedium.copyWith(color: Colors.white)),
+                          Text('MCQ, Blanks & T/F', style: AppTypography.caption.copyWith(color: Colors.white70)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: InkWell(
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GameArcadeScreen())),
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        gradient: AppColors.romanticGradient,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.sports_esports_rounded, color: Colors.white, size: 26),
+                          const SizedBox(height: 10),
+                          Text('Game Arcade', style: AppTypography.titleMedium.copyWith(color: Colors.white)),
+                          Text('8 Multiplayer Games', style: AppTypography.caption.copyWith(color: Colors.white70)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            InkWell(
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RelationshipHubScreen())),
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: context.ssSurface,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: context.ssBorder),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.calendar_month_rounded, color: context.ssPrimary, size: 28),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Relationship Hub 🏡', style: AppTypography.titleMedium.copyWith(color: context.ssTextPrimary)),
+                          Text('Reunions, Bucket List, Calendar, To-Do, Goals, Journal & Wrapped', style: AppTypography.caption.copyWith(color: context.ssTextSecondary)),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: context.ssTextSecondary),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 24),
 
             // Together Mode Live Session Timer
@@ -269,17 +352,25 @@ class _TogetherScreenState extends ConsumerState<TogetherScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(_currentActivity, style: AppTypography.titleLarge),
+                      Expanded(
+                        child: Text(
+                          _currentActivity,
+                          style: AppTypography.titleLarge.copyWith(color: context.ssTextPrimary),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          color: _isTimerRunning ? AppColors.success.withValues(alpha: 0.15) : context.ssSurfaceVariant,
+                          color: _isTimerRunning ? context.ssPrimary.withValues(alpha: 0.16) : context.ssSurfaceVariant,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          _isTimerRunning ? '$partnerName Connected 🟢' : 'Idle',
+                          _isTimerRunning ? 'Session Active ⏱️' : 'Idle',
                           style: TextStyle(
-                            color: _isTimerRunning ? AppColors.success : context.ssTextSecondary,
+                            color: _isTimerRunning ? context.ssPrimary : context.ssTextSecondary,
                             fontWeight: FontWeight.w600,
                             fontSize: 11,
                           ),
@@ -290,11 +381,9 @@ class _TogetherScreenState extends ConsumerState<TogetherScreen> {
                   const SizedBox(height: 20),
                   Text(
                     _formatTime(_secondsLeft),
-                    style: const TextStyle(
-                      fontFamily: 'Nunito',
+                    style: AppTypography.displayLarge.copyWith(
                       fontSize: 48,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.primary,
+                      color: context.ssPrimary,
                       letterSpacing: 2,
                     ),
                   ),
@@ -415,7 +504,7 @@ class _GameTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(emoji, style: const TextStyle(fontSize: 28)),
+            Flexible(child: Text(emoji, style: const TextStyle(fontSize: 24))),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -498,25 +587,43 @@ class _PlayGameDialogState extends ConsumerState<_PlayGameDialog> {
   Future<void> _submitAnswer(String answer) async {
     final user = ref.read(currentUserProvider);
     final currentQ = _questions[_currentIndex];
+    if (user == null || !user.isConnectedToPartner) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Connect with your partner first to sync game answers.')),
+      );
+      return;
+    }
 
     setState(() {
       _selectedOption = answer;
-      _isSubmitted = true;
     });
 
     try {
-      await http.post(
+      final res = await http.post(
         Uri.parse('${AuthNotifier.apiBaseUrl}/api/games/session'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
-          'couple_id': user?.coupleId ?? 'c1',
+          'couple_id': user.coupleId,
           'game_type': widget.gameType,
-          'user_id': user?.id ?? 'u1',
+          'user_id': user.id,
           'question_id': currentQ['id'] ?? 'q',
           'answer': answer,
         }),
       );
-    } catch (_) {}
+      if (mounted && (res.statusCode == 200 || res.statusCode == 201)) {
+        setState(() => _isSubmitted = true);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Failed to sync answer. Please try again.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Network error while recording answer.')),
+        );
+      }
+    }
   }
 
   @override
@@ -571,12 +678,12 @@ class _PlayGameDialogState extends ConsumerState<_PlayGameDialog> {
           children: [
             Text(
               'Round ${_currentIndex + 1} of ${_questions.length}',
-              style: const TextStyle(color: AppColors.textHint, fontSize: 11, fontWeight: FontWeight.bold),
+              style: TextStyle(color: context.ssTextHint, fontSize: 11, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             Text(
               currentQ['q'] ?? '',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, height: 1.3),
+              style: AppTypography.headlineSmall.copyWith(color: context.ssTextPrimary),
             ),
             const SizedBox(height: 20),
 

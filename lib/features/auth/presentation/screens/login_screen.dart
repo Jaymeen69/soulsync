@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -112,17 +111,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             ),
           ),
         ),
-        actions: [
-          if (kDebugMode)
-            Padding(
-              padding: const EdgeInsets.only(right: 14, top: 8),
-              child: IconButton(
-                icon: Icon(Icons.dns_outlined, size: 20, color: context.ssTextSecondary),
-                tooltip: 'Server Connection',
-                onPressed: () => showServerUrlDialog(context),
-              ),
-            ),
-        ],
       ),
       body: RomanticBackground(
         child: SafeArea(
@@ -135,20 +123,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    // Romantic Glowing Logo
+                    // Romantic Glowing Emblem
                     Container(
                       width: 88,
                       height: 88,
+                      padding: const EdgeInsets.all(7),
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
+                        color: context.ssSurface,
+                        border: Border.all(
+                          color: context.ssPrimary.withValues(alpha: 0.32),
+                          width: 1.5,
+                        ),
                         boxShadow: [
                           BoxShadow(
-                            color: AppColors.romanticRose.withOpacity(0.35),
-                            blurRadius: 24,
+                            color: context.ssPrimary.withValues(alpha: 0.35),
+                            blurRadius: 26,
                             offset: const Offset(0, 8),
                           ),
                           BoxShadow(
-                            color: AppColors.primary.withOpacity(0.25),
+                            color: context.ssSecondary.withValues(alpha: 0.22),
                             blurRadius: 16,
                             offset: const Offset(0, 4),
                           ),
@@ -156,7 +150,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       ),
                       child: ClipOval(
                         child: Image.asset(
-                          'assets/images/app_logo.png',
+                          'assets/images/soulsync_emblem.png',
                           fit: BoxFit.cover,
                         ),
                       ),
@@ -164,10 +158,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     const SizedBox(height: 20),
 
                     Text(
-                      'Welcome Back 💞',
+                      'Welcome Back',
                       style: AppTypography.displayMedium.copyWith(
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.5,
+                        color: context.ssTextPrimary,
                       ),
                     ),
                     const SizedBox(height: 6),

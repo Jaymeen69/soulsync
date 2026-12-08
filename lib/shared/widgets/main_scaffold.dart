@@ -33,12 +33,21 @@ class MainScaffold extends StatelessWidget {
       body: child,
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
-          color: context.ssSurface,
-          border: Border(top: BorderSide(color: context.ssBorder.withValues(alpha: 0.6))),
+          color: context.ssIsDark
+              ? AppColors.darkSurfaceLowest.withValues(alpha: 0.96)
+              : AppColors.surface,
+          border: Border(
+            top: BorderSide(
+              color: context.ssIsDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : AppColors.borderLight,
+            ),
+          ),
           boxShadow: [
             BoxShadow(
-              color: AppColors.primary.withValues(alpha: context.ssIsDark ? 0.2 : 0.08),
-              blurRadius: 20,
+              color: (context.ssIsDark ? Colors.black : AppColors.primary)
+                  .withValues(alpha: context.ssIsDark ? 0.38 : 0.08),
+              blurRadius: 22,
               offset: const Offset(0, -4),
             ),
           ],
@@ -98,11 +107,14 @@ class _NavButton extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: isActive
             ? BoxDecoration(
-                color: activeColor.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(16),
+                color: activeColor.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: activeColor.withValues(alpha: 0.28),
+                ),
               )
             : null,
         child: Column(
