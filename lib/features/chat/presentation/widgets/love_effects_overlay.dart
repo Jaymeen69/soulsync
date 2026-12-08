@@ -340,15 +340,23 @@ class _LoveEffectsPickerSheetState extends State<LoveEffectsPickerSheet> {
                 Row(
                   children: [
                     Expanded(
+                      flex: 3,
                       child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
                         onPressed: () => setState(() => _previewing = _selected),
                         icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
-                        label: const Text('Preview'),
+                        label: const FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text('Preview', maxLines: 1, softWrap: false),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      flex: 2,
+                      flex: 4,
                       child: ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: _selected.accentColor,

@@ -2316,6 +2316,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     existing_couple["p2_id"] = u2["id"]
                     existing_couple["code"] = u1.get("invite_code", gen_code())
                     existing_couple["status"] = "Active 🟢"
+                    couple_obj = existing_couple
                 else:
                     couple_id = f"c_{u1['id']}_{u2['id']}"
                     if any(c.get("id") == couple_id for c in db.get("couples", [])):
@@ -2334,6 +2335,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                         "created_at": datetime.utcnow().isoformat() + "Z"
                     }
                     db["couples"].insert(0, new_couple)
+                    couple_obj = new_couple
                 u1["couple_id"] = couple_id
                 u1["partner"] = u2["name"]
                 u2["couple_id"] = couple_id
@@ -2351,7 +2353,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({
                 "status": "success",
                 "message": f"Connected! You and {u1['name']} are now paired in SoulSync.",
-                "couple": new_couple
+                "couple": couple_obj
             }).encode("utf-8"))
 
         # 11B. PARTNER CONNECTION - QR DIRECT CONNECT (ATOMIC)
@@ -2419,6 +2421,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     existing_couple["p2_id"] = requester["id"]
                     existing_couple["code"] = target_code
                     existing_couple["status"] = "Active 🟢"
+                    couple_obj = existing_couple
                 else:
                     couple_id = f"c_{target_user['id']}_{requester['id']}"
                     if any(c.get("id") == couple_id for c in db.get("couples", [])):
@@ -2437,6 +2440,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                         "created_at": datetime.utcnow().isoformat() + "Z"
                     }
                     db["couples"].insert(0, new_couple)
+                    couple_obj = new_couple
                 requester["couple_id"] = couple_id
                 requester["partner"] = target_user["name"]
                 target_user["couple_id"] = couple_id
@@ -2456,7 +2460,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({
                 "status": "success",
                 "message": f"Connected with {target_user['name']}! 🎉",
-                "couple": new_couple,
+                "couple": couple_obj,
                 "partner_name": target_user["name"]
             }).encode("utf-8"))
 

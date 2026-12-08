@@ -558,10 +558,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             body: jsonEncode({'request_id': requestId}),
           )
           .timeout(const Duration(seconds: 25));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final raw = res.body.trim();
+      Map<String, dynamic> body = {};
+      if (raw.isNotEmpty) {
+        try {
+          body = jsonDecode(raw) as Map<String, dynamic>;
+        } catch (_) {}
+      }
       if (!mounted) return;
+      final msg = body['message'] ??
+          body['error'] ??
+          (res.statusCode >= 400 ? 'Unable to update request (${res.statusCode}).' : 'Updated');
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(body['message'] ?? body['error'] ?? 'Updated')),
+        SnackBar(content: Text(msg.toString())),
       );
       await _fetchHomeData();
     } catch (e) {
