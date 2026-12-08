@@ -6,6 +6,8 @@ import re
 import hashlib
 import threading
 import time
+import resource
+import sys
 import music_module
 import safesync_module
 import email_otp_module
@@ -247,6 +249,40 @@ def _ensure_db_structure(db):
     auth_security_module.ensure_auth_security_db(db)
 
 DB_LOCK = threading.RLock()
+_SERVER_START_MONOTONIC = time.monotonic()
+_RUNTIME_METRICS = {
+    "requests_total": 0,
+    "health_requests": 0,
+    "broken_pipes": 0,
+    "last_health_ms": 0.0,
+}
+
+
+def _collect_runtime_diagnostics():
+    rss_mb = None
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split()[1])
+                    rss_mb = round(kb / 1024.0, 2)
+                    break
+    except Exception:
+        pass
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    if rss_mb is None:
+        # macOS ru_maxrss is bytes; Linux is KiB
+        div = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+        rss_mb = round(usage.ru_maxrss / div, 2)
+    return {
+        "uptime_seconds": round(time.monotonic() - _SERVER_START_MONOTONIC, 1),
+        "memory_rss_mb": rss_mb,
+        "cpu_user_sec": round(usage.ru_utime, 3),
+        "cpu_sys_sec": round(usage.ru_stime, 3),
+        "active_threads": threading.active_count(),
+        "http": dict(_RUNTIME_METRICS),
+        "db": db_backend.get_diagnostics(),
+    }
 
 def save_db(db):
     if db_backend.is_postgres_enabled():
@@ -375,6 +411,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self._set_headers(status, content_length=len(body))
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError, OSError):
+            _RUNTIME_METRICS["broken_pipes"] += 1
             self.close_connection = True
 
     def finish(self):
@@ -409,14 +446,19 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             "details": details
         }
         db["audit_logs"].insert(0, log_entry)
+        if len(db["audit_logs"]) > 500:
+            db["audit_logs"] = db["audit_logs"][:500]
 
     # ---------------- GET ROUTES ----------------
     def do_GET(self):
+        _RUNTIME_METRICS["requests_total"] += 1
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
 
         if path in ("/health", "/api/health"):
+            _RUNTIME_METRICS["health_requests"] += 1
+            t0 = time.monotonic()
             db_ok, db_mode, users_count = db_backend.check_db_health_fast()
             if db_ok and db_mode == "local_json":
                 try:
@@ -427,6 +469,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 (os.environ.get("SMTP_USER") and os.environ.get("SMTP_PASS"))
                 or os.environ.get("SOULSYNC_MAILER_KEY")
             )
+            _RUNTIME_METRICS["last_health_ms"] = round((time.monotonic() - t0) * 1000, 2)
             self._send_json(200 if db_ok else 503, {
                 "status": "ok" if db_ok else "degraded",
                 "service": "soulsync-api",
@@ -741,11 +784,16 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
         elif path == "/api/admin/ops-stats":
             admin, err = verify_admin_session(self, db)
             if not admin:
-                self._set_headers(401)
-                self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
+                self._send_json(401, {"error": err})
                 return
-            self._set_headers(200)
-            self.wfile.write(json.dumps({"status": "success", "ops": chat_media_module.get_admin_ops_stats(db)}).encode("utf-8"))
+            self._send_json(200, {"status": "success", "ops": chat_media_module.get_admin_ops_stats(db)})
+
+        elif path == "/api/admin/diagnostics":
+            admin, err = verify_admin_session(self, db)
+            if not admin:
+                self._send_json(401, {"error": err})
+                return
+            self._send_json(200, {"status": "success", "diagnostics": _collect_runtime_diagnostics()})
 
         elif path == "/api/admin/arcade-stats":
             admin, err = verify_admin_session(self, db)

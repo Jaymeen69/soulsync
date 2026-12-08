@@ -32,6 +32,27 @@ _SCHEMA_READY = False
 _PG_CACHE_DATA = None
 _PG_CACHE_TS = 0.0
 _PG_CACHE_TTL_SECONDS = 2.0
+_DB_METRICS = {
+    "health_calls": 0,
+    "health_last_ms": 0.0,
+    "load_calls": 0,
+    "load_cache_hits": 0,
+    "load_last_ms": 0.0,
+    "save_calls": 0,
+    "save_last_ms": 0.0,
+}
+
+
+def get_diagnostics():
+    pool_info = {"enabled": is_postgres_enabled(), "in_use": 0, "idle": 0, "max": 10}
+    if _POOL is not None:
+        try:
+            pool_info["in_use"] = len(getattr(_POOL, "_used", {}))
+            pool_info["idle"] = len(getattr(_POOL, "_pool", []))
+            pool_info["max"] = getattr(_POOL, "maxconn", 10)
+        except Exception:
+            pass
+    return {**pool_info, **_DB_METRICS}
 
 
 def get_database_url():
@@ -164,6 +185,7 @@ def check_db_health_fast():
             return False, "postgresql_unconfigured", 0
         return True, "local_json", 0
     for attempt in range(2):
+        t0 = time.monotonic()
         try:
             with _pooled_conn() as conn:
                 with conn.cursor() as cur:
@@ -175,6 +197,8 @@ def check_db_health_fast():
                         users_count = int(cur.fetchone()[0])
                     except Exception:
                         conn.rollback()
+                _DB_METRICS["health_calls"] += 1
+                _DB_METRICS["health_last_ms"] = round((time.monotonic() - t0) * 1000, 2)
                 return True, "postgresql_connected", users_count
         except Exception:
             if attempt == 0:
@@ -189,7 +213,9 @@ def load_pg_db(ensure_fn, fallback_seed_file=None):
     with DB_LOCK:
         now = time.monotonic()
         if _PG_CACHE_DATA is not None and (now - _PG_CACHE_TS) < _PG_CACHE_TTL_SECONDS:
+            _DB_METRICS["load_cache_hits"] += 1
             return copy.deepcopy(_PG_CACHE_DATA)
+        t0 = time.monotonic()
         try:
             init_postgres_schema()
             rows = None
@@ -216,6 +242,8 @@ def load_pg_db(ensure_fn, fallback_seed_file=None):
             ensure_fn(db)
             _PG_CACHE_DATA = copy.deepcopy(db)
             _PG_CACHE_TS = time.monotonic()
+            _DB_METRICS["load_calls"] += 1
+            _DB_METRICS["load_last_ms"] = round((time.monotonic() - t0) * 1000, 2)
             return db
         except DatabaseUnavailableError:
             raise
@@ -227,6 +255,7 @@ def save_pg_db(db):
     """Atomically persist all collections and relational mirror tables inside one fast batch transaction."""
     global _PG_CACHE_DATA, _PG_CACHE_TS
     with DB_LOCK:
+        t0 = time.monotonic()
         try:
             with _pooled_conn() as conn:
                 with conn.cursor() as cur:
@@ -350,6 +379,8 @@ def save_pg_db(db):
                 conn.commit()
             _PG_CACHE_DATA = copy.deepcopy(db)
             _PG_CACHE_TS = time.monotonic()
+            _DB_METRICS["save_calls"] += 1
+            _DB_METRICS["save_last_ms"] = round((time.monotonic() - t0) * 1000, 2)
         except DatabaseUnavailableError:
             raise
         except Exception as err:
