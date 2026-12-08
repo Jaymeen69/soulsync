@@ -4,14 +4,18 @@ Provides transactional load_db(), save_db(), relational mirror tables, and healt
 Fails closed in production if DATABASE_URL is missing or unreachable (never silently falls back to ephemeral JSON).
 """
 
+import copy
 import json
 import os
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 try:
     import psycopg2
     import psycopg2.extras
+    import psycopg2.pool
     HAS_PSYCOPG2 = True
 except ImportError:
     HAS_PSYCOPG2 = False
@@ -22,7 +26,12 @@ class DatabaseUnavailableError(RuntimeError):
 
 
 DB_LOCK = threading.RLock()
+_POOL_LOCK = threading.Lock()
+_POOL = None
 _SCHEMA_READY = False
+_PG_CACHE_DATA = None
+_PG_CACHE_TS = 0.0
+_PG_CACHE_TTL_SECONDS = 2.0
 
 
 def get_database_url():
@@ -37,7 +46,7 @@ def is_production_runtime():
     return bool(os.environ.get("RENDER") or os.environ.get("SOULSYNC_PROD"))
 
 
-def _connect():
+def _get_dsn():
     if not HAS_PSYCOPG2:
         raise DatabaseUnavailableError("psycopg2-binary is not installed on the server.")
     url = get_database_url()
@@ -46,7 +55,47 @@ def _connect():
     if "sslmode=" not in url and "localhost" not in url and "127.0.0.1" not in url:
         sep = "&" if "?" in url else "?"
         url = f"{url}{sep}sslmode=require"
-    return psycopg2.connect(url, connect_timeout=10)
+    return url
+
+
+def _get_pool():
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            _POOL = psycopg2.pool.ThreadedConnectionPool(
+                minconn=1,
+                maxconn=10,
+                dsn=_get_dsn(),
+                connect_timeout=4,
+                options="-c statement_timeout=4000",
+            )
+        return _POOL
+
+
+@contextmanager
+def _pooled_conn():
+    """Borrow a pooled PostgreSQL connection, evicting stale connections on failure."""
+    pool = _get_pool()
+    conn = pool.getconn()
+    try:
+        if conn.closed:
+            pool.putconn(conn, close=True)
+            conn = pool.getconn()
+        yield conn
+    except Exception:
+        try:
+            if not conn.closed:
+                conn.rollback()
+        except Exception:
+            pass
+        pool.putconn(conn, close=True)
+        raise
+    else:
+        pool.putconn(conn)
+
+
+def _connect():
+    return psycopg2.connect(_get_dsn(), connect_timeout=4, options="-c statement_timeout=4000")
 
 
 def init_postgres_schema():
@@ -54,7 +103,7 @@ def init_postgres_schema():
     global _SCHEMA_READY
     if _SCHEMA_READY:
         return
-    with _connect() as conn:
+    with _pooled_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS soulsync_collections (
@@ -104,29 +153,57 @@ def init_postgres_schema():
 
 def check_db_health():
     """Verify live PostgreSQL connectivity via SELECT 1."""
+    ok, mode, _ = check_db_health_fast()
+    return ok, mode
+
+
+def check_db_health_fast():
+    """Verify live PostgreSQL connectivity & user count in one pooled roundtrip (<50ms)."""
     if not is_postgres_enabled():
         if is_production_runtime():
-            return False, "postgresql_unconfigured"
-        return True, "local_json"
-    try:
-        with _connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1;")
-                cur.fetchone()
-        return True, "postgresql_connected"
-    except Exception:
-        return False, "postgresql_unavailable"
+            return False, "postgresql_unconfigured", 0
+        return True, "local_json", 0
+    for attempt in range(2):
+        try:
+            with _pooled_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1;")
+                    cur.fetchone()
+                    users_count = 0
+                    try:
+                        cur.execute("SELECT COUNT(*) FROM soulsync_users;")
+                        users_count = int(cur.fetchone()[0])
+                    except Exception:
+                        conn.rollback()
+                return True, "postgresql_connected", users_count
+        except Exception:
+            if attempt == 0:
+                continue
+            return False, "postgresql_unavailable", 0
+    return False, "postgresql_unavailable", 0
 
 
 def load_pg_db(ensure_fn, fallback_seed_file=None):
-    """Load all collections from PostgreSQL; auto-seeds once from fallback_seed_file if empty."""
+    """Load all collections from PostgreSQL with short-TTL write-through cache."""
+    global _PG_CACHE_DATA, _PG_CACHE_TS
     with DB_LOCK:
+        now = time.monotonic()
+        if _PG_CACHE_DATA is not None and (now - _PG_CACHE_TS) < _PG_CACHE_TTL_SECONDS:
+            return copy.deepcopy(_PG_CACHE_DATA)
         try:
             init_postgres_schema()
-            with _connect() as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT collection_key, payload FROM soulsync_collections;")
-                    rows = cur.fetchall()
+            rows = None
+            for attempt in range(2):
+                try:
+                    with _pooled_conn() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("SELECT collection_key, payload FROM soulsync_collections;")
+                            rows = cur.fetchall()
+                    break
+                except Exception:
+                    if attempt == 0:
+                        continue
+                    raise
             if not rows and fallback_seed_file and os.path.exists(fallback_seed_file):
                 with open(fallback_seed_file, "r", encoding="utf-8") as f:
                     seed_data = json.load(f)
@@ -137,6 +214,8 @@ def load_pg_db(ensure_fn, fallback_seed_file=None):
             for key, payload in rows:
                 db[key] = payload
             ensure_fn(db)
+            _PG_CACHE_DATA = copy.deepcopy(db)
+            _PG_CACHE_TS = time.monotonic()
             return db
         except DatabaseUnavailableError:
             raise
@@ -146,9 +225,10 @@ def load_pg_db(ensure_fn, fallback_seed_file=None):
 
 def save_pg_db(db):
     """Atomically persist all collections and relational mirror tables inside one fast batch transaction."""
+    global _PG_CACHE_DATA, _PG_CACHE_TS
     with DB_LOCK:
         try:
-            with _connect() as conn:
+            with _pooled_conn() as conn:
                 with conn.cursor() as cur:
                     col_rows = [
                         (key, json.dumps(val, ensure_ascii=False))
@@ -268,6 +348,8 @@ def save_pg_db(db):
                             template="(%s, %s, %s, %s, NOW())",
                         )
                 conn.commit()
+            _PG_CACHE_DATA = copy.deepcopy(db)
+            _PG_CACHE_TS = time.monotonic()
         except DatabaseUnavailableError:
             raise
         except Exception as err:

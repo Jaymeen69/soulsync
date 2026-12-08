@@ -359,16 +359,35 @@ def verify_admin_session(handler, db, required_role=None):
     return admin, None
 
 class SoulSyncAPIHandler(BaseHTTPRequestHandler):
-    def _set_headers(self, status=200):
+    def _set_headers(self, status=200, content_length=None):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, PUT, DELETE")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        if content_length is not None:
+            self.send_header("Content-Length", str(content_length))
         self.end_headers()
 
+    def _send_json(self, status, payload):
+        body = json.dumps(payload).encode("utf-8")
+        try:
+            self._set_headers(status, content_length=len(body))
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+
+    def finish(self):
+        try:
+            super().finish()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
     def do_OPTIONS(self):
-        self._set_headers(204)
+        try:
+            self._set_headers(204, content_length=0)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
 
     def _read_json(self):
         content_length = int(self.headers.get("Content-Length", 0))
@@ -398,19 +417,17 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         if path in ("/health", "/api/health"):
-            db_ok, db_mode = db_backend.check_db_health()
-            users_count = 0
-            smtp_cfg = False
-            if db_ok:
+            db_ok, db_mode, users_count = db_backend.check_db_health_fast()
+            if db_ok and db_mode == "local_json":
                 try:
-                    db = load_db()
-                    users_count = len(db.get("users", []))
-                    smtp_cfg = email_otp_module.get_public_service_status(db).get("configured", False)
-                except db_backend.DatabaseUnavailableError:
-                    db_ok = False
-                    db_mode = "postgresql_unavailable"
-            self._set_headers(200 if db_ok else 503)
-            self.wfile.write(json.dumps({
+                    users_count = len(load_db().get("users", []))
+                except Exception:
+                    users_count = 0
+            smtp_cfg = bool(
+                (os.environ.get("SMTP_USER") and os.environ.get("SMTP_PASS"))
+                or os.environ.get("SOULSYNC_MAILER_KEY")
+            )
+            self._send_json(200 if db_ok else 503, {
                 "status": "ok" if db_ok else "degraded",
                 "service": "soulsync-api",
                 "database": db_mode,
@@ -418,14 +435,13 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "smtp_configured": smtp_cfg,
                 "youtube_configured": bool(get_youtube_api_key()),
                 "timestamp": datetime.utcnow().isoformat() + "Z",
-            }).encode("utf-8"))
+            })
             return
 
         try:
             db = load_db()
         except db_backend.DatabaseUnavailableError:
-            self._set_headers(503)
-            self.wfile.write(json.dumps({"error": "We are experiencing a temporary service issue. Please try again later."}).encode("utf-8"))
+            self._send_json(503, {"error": "We are experiencing a temporary service issue. Please try again later."})
             return
 
         if not admin_config_module.enforce_route_feature(
@@ -3410,8 +3426,14 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self._set_headers(404)
             self.wfile.write(json.dumps({"error": "Unknown POST route"}).encode("utf-8"))
 
+class SoulSyncHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 128
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8089"))
     print(f"Serving SoulSync Master API on http://0.0.0.0:{port}...")
-    server = ThreadingHTTPServer(("0.0.0.0", port), SoulSyncAPIHandler)
+    server = SoulSyncHTTPServer(("0.0.0.0", port), SoulSyncAPIHandler)
     server.serve_forever()
