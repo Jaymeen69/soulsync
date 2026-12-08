@@ -1171,7 +1171,7 @@ class _DistanceBetweenUsScreenState
                   child: CircularProgressIndicator(color: AppColors.primary))
               : _error != null
                   ? _buildErrorView()
-                  : _buildMainView(user!),
+                  : _buildMainView(user),
     );
   }
 

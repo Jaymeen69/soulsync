@@ -1410,8 +1410,8 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
               : _errorMessage != null
                   ? _buildErrorView()
                   : (_room == null || _hasLeftRoom)
-                      ? _buildLobbyView(user!)
-                      : _buildActiveRoomView(user!),
+                      ? _buildLobbyView(user)
+                      : _buildActiveRoomView(user),
     );
   }
 
