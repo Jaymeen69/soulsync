@@ -2300,23 +2300,40 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     return
 
                 req["status"] = "accepted"
-                couple_id = f"c_{u1['id']}_{u2['id']}"
-                couple_name = f"{u1['name']} & {u2['name']} 💞"
-
-                new_couple = {
-                    "id": couple_id,
-                    "name": couple_name,
-                    "p1": u1["name"],
-                    "p2": u2["name"],
-                    "p1_id": u1["id"],
-                    "p2_id": u2["id"],
-                    "code": u1.get("invite_code", gen_code()),
-                    "relationship_start_date": None,
-                    "days": None,
-                    "status": "Active 🟢",
-                    "created_at": datetime.utcnow().isoformat() + "Z"
-                }
-                db["couples"].insert(0, new_couple)
+                existing_couple = next(
+                    (
+                        c for c in db.get("couples", [])
+                        if {c.get("p1_id"), c.get("p2_id")} == {u1["id"], u2["id"]}
+                    ),
+                    None,
+                )
+                if existing_couple:
+                    couple_id = existing_couple["id"]
+                    existing_couple["name"] = f"{u1['name']} & {u2['name']} 💞"
+                    existing_couple["p1"] = u1["name"]
+                    existing_couple["p2"] = u2["name"]
+                    existing_couple["p1_id"] = u1["id"]
+                    existing_couple["p2_id"] = u2["id"]
+                    existing_couple["code"] = u1.get("invite_code", gen_code())
+                    existing_couple["status"] = "Active 🟢"
+                else:
+                    couple_id = f"c_{u1['id']}_{u2['id']}"
+                    if any(c.get("id") == couple_id for c in db.get("couples", [])):
+                        couple_id = f"c_{u1['id']}_{u2['id']}_{int(time.time())}"
+                    new_couple = {
+                        "id": couple_id,
+                        "name": f"{u1['name']} & {u2['name']} 💞",
+                        "p1": u1["name"],
+                        "p2": u2["name"],
+                        "p1_id": u1["id"],
+                        "p2_id": u2["id"],
+                        "code": u1.get("invite_code", gen_code()),
+                        "relationship_start_date": None,
+                        "days": None,
+                        "status": "Active 🟢",
+                        "created_at": datetime.utcnow().isoformat() + "Z"
+                    }
+                    db["couples"].insert(0, new_couple)
                 u1["couple_id"] = couple_id
                 u1["partner"] = u2["name"]
                 u2["couple_id"] = couple_id
@@ -2386,21 +2403,40 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     self.wfile.write(json.dumps({"error": "This user is already connected with another partner."}).encode("utf-8"))
                     return
 
-                couple_id = f"c_{target_user['id']}_{requester['id']}"
-                new_couple = {
-                    "id": couple_id,
-                    "name": f"{target_user['name']} & {requester['name']} 💞",
-                    "p1": target_user["name"],
-                    "p2": requester["name"],
-                    "p1_id": target_user["id"],
-                    "p2_id": requester["id"],
-                    "code": target_code,
-                    "relationship_start_date": None,
-                    "days": None,
-                    "status": "Active 🟢",
-                    "created_at": datetime.utcnow().isoformat() + "Z"
-                }
-                db["couples"].insert(0, new_couple)
+                existing_couple = next(
+                    (
+                        c for c in db.get("couples", [])
+                        if {c.get("p1_id"), c.get("p2_id")} == {target_user["id"], requester["id"]}
+                    ),
+                    None,
+                )
+                if existing_couple:
+                    couple_id = existing_couple["id"]
+                    existing_couple["name"] = f"{target_user['name']} & {requester['name']} 💞"
+                    existing_couple["p1"] = target_user["name"]
+                    existing_couple["p2"] = requester["name"]
+                    existing_couple["p1_id"] = target_user["id"]
+                    existing_couple["p2_id"] = requester["id"]
+                    existing_couple["code"] = target_code
+                    existing_couple["status"] = "Active 🟢"
+                else:
+                    couple_id = f"c_{target_user['id']}_{requester['id']}"
+                    if any(c.get("id") == couple_id for c in db.get("couples", [])):
+                        couple_id = f"c_{target_user['id']}_{requester['id']}_{int(time.time())}"
+                    new_couple = {
+                        "id": couple_id,
+                        "name": f"{target_user['name']} & {requester['name']} 💞",
+                        "p1": target_user["name"],
+                        "p2": requester["name"],
+                        "p1_id": target_user["id"],
+                        "p2_id": requester["id"],
+                        "code": target_code,
+                        "relationship_start_date": None,
+                        "days": None,
+                        "status": "Active 🟢",
+                        "created_at": datetime.utcnow().isoformat() + "Z"
+                    }
+                    db["couples"].insert(0, new_couple)
                 requester["couple_id"] = couple_id
                 requester["partner"] = target_user["name"]
                 target_user["couple_id"] = couple_id
