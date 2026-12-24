@@ -4,6 +4,7 @@ import random
 import string
 import re
 import hashlib
+import hmac
 import threading
 import time
 import resource
@@ -1067,46 +1068,52 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
             if not matching_admin:
                 # Log failed administrative login attempt
-                db.setdefault("admin_login_logs", []).insert(0, {
-                    "id": f"log_{len(db.get('admin_login_logs', [])) + 1}",
+                logs = db.setdefault("admin_login_logs", [])
+                logs.insert(0, {
+                    "id": f"log_{len(logs) + 1}",
                     "identifier": email_or_id,
                     "status": "FAILED",
                     "reason": "Account not recognized as administrator" if not is_mobile_user else "Ordinary mobile user account cannot access Admin Panel",
                     "ip": ip,
                     "timestamp": now_iso
                 })
+                if len(logs) > 500:
+                    db["admin_login_logs"] = logs[:500]
                 save_db(db)
-                self._set_headers(403 if is_mobile_user else 401)
                 msg = "Access denied: Mobile app user accounts cannot access the administrative portal." if is_mobile_user else "Invalid administrator credentials."
-                self.wfile.write(json.dumps({"error": msg}).encode("utf-8"))
+                self._send_json(403 if is_mobile_user else 401, {"error": msg})
                 return
 
             if not matching_admin.get("is_active", True):
-                db.setdefault("admin_login_logs", []).insert(0, {
-                    "id": f"log_{len(db.get('admin_login_logs', [])) + 1}",
+                logs = db.setdefault("admin_login_logs", [])
+                logs.insert(0, {
+                    "id": f"log_{len(logs) + 1}",
                     "identifier": email_or_id,
                     "status": "DENIED",
                     "reason": "Administrative account is inactive",
                     "ip": ip,
                     "timestamp": now_iso
                 })
+                if len(logs) > 500:
+                    db["admin_login_logs"] = logs[:500]
                 save_db(db)
-                self._set_headers(403)
-                self.wfile.write(json.dumps({"error": "This administrator account has been deactivated. Please contact Superadmin."}).encode("utf-8"))
+                self._send_json(403, {"error": "This administrator account has been deactivated. Please contact Superadmin."})
                 return
 
-            if matching_admin.get("password_hash") != hash_pw(password):
-                db.setdefault("admin_login_logs", []).insert(0, {
-                    "id": f"log_{len(db.get('admin_login_logs', [])) + 1}",
+            if not hmac.compare_digest(matching_admin.get("password_hash") or "", hash_pw(password)):
+                logs = db.setdefault("admin_login_logs", [])
+                logs.insert(0, {
+                    "id": f"log_{len(logs) + 1}",
                     "identifier": email_or_id,
                     "status": "FAILED",
                     "reason": "Incorrect password",
                     "ip": ip,
                     "timestamp": now_iso
                 })
+                if len(logs) > 500:
+                    db["admin_login_logs"] = logs[:500]
                 save_db(db)
-                self._set_headers(401)
-                self.wfile.write(json.dumps({"error": "Incorrect password."}).encode("utf-8"))
+                self._send_json(401, {"error": "Incorrect password."})
                 return
 
             # Successful login: generate 24h session token
@@ -1120,8 +1127,9 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "expires_at": expires_at
             }
             matching_admin["last_login"] = now_iso
-            db.setdefault("admin_login_logs", []).insert(0, {
-                "id": f"log_{len(db.get('admin_login_logs', [])) + 1}",
+            logs = db.setdefault("admin_login_logs", [])
+            logs.insert(0, {
+                "id": f"log_{len(logs) + 1}",
                 "identifier": matching_admin["email"],
                 "admin_name": matching_admin["name"],
                 "role": matching_admin["role"],
@@ -1129,19 +1137,20 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 "ip": ip,
                 "timestamp": now_iso
             })
+            if len(logs) > 500:
+                db["admin_login_logs"] = logs[:500]
             self.log_audit(db, matching_admin["email"], "ADMIN_LOGIN", matching_admin["role"], f"Admin logged in from {ip}")
             save_db(db)
 
             safe_adm = dict(matching_admin)
             safe_adm.pop("password_hash", None)
-            self._set_headers(200)
-            self.wfile.write(json.dumps({
+            self._send_json(200, {
                 "status": "success",
                 "message": f"Welcome back, {safe_adm['name']}!",
                 "token": token,
                 "expires_at": expires_at,
                 "admin": safe_adm
-            }).encode("utf-8"))
+            })
             return
 
         # 0B. ADMIN LOGOUT
@@ -1214,7 +1223,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 0D. ADMIN FORGOT PASSWORD REQUEST
         elif path == "/api/admin/forgot-password":
-            identifier = (data.get("email") or data.get("admin_id") or "").strip().lower()
+            identifier = (data.get("email") or data.get("admin_id") or data.get("email_or_id") or data.get("username") or "").strip().lower()
+            if not identifier:
+                self._send_json(400, {"error": "Please enter your registered administrator email or Admin ID."})
+                return
             recovery_env = (os.environ.get("ADMIN_RECOVERY_EMAIL") or "").strip().lower()
             matching = next(
                 (
@@ -1225,84 +1237,120 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 ),
                 None,
             )
-            if matching:
-                target_email = recovery_env if (recovery_env and matching.get("role") == "Superadmin" and identifier == recovery_env) else matching.get("email", "").lower()
-                cfg = email_otp_module.get_otp_settings()
-                otp = gen_otp()
-                salt, digest = email_otp_module.hash_otp(otp)
-                expires_at = (datetime.utcnow() + timedelta(minutes=cfg["otp_expiry_minutes"])).isoformat() + "Z"
-                db.setdefault("otps", {})[f"admin_reset_{identifier}"] = {
-                    "otp_salt": salt,
-                    "otp_hash": digest,
-                    "expires_at": expires_at,
-                    "attempts": 0,
-                    "last_sent_ts": time.time(),
-                    "admin_id": matching["id"]
-                }
-                send_email_otp(db, target_email, otp, purpose="password_reset", recipient_name=matching["name"], usage_category="admin_recovery")
-                save_db(db)
-            self._set_headers(200)
-            self.wfile.write(json.dumps({
+            cfg = email_otp_module.get_otp_settings()
+            cooldown_sec = cfg.get("otp_resend_cooldown_sec", 60)
+            max_resends = cfg.get("max_otp_resends", 5)
+            if matching and matching.get("is_active", True):
+                otp_key = f"admin_reset_{matching['id']}"
+                existing_otp = db.get("otps", {}).get(otp_key)
+                now_ts = time.time()
+                # Enforce resend cooldown & max resend cap silently to protect Gmail quota and avoid enumeration
+                can_send = True
+                resend_count = 0
+                if existing_otp:
+                    last_sent = float(existing_otp.get("last_sent_ts", 0))
+                    resend_count = int(existing_otp.get("resend_count", 0))
+                    if (now_ts - last_sent) < cooldown_sec or resend_count >= max_resends:
+                        can_send = False
+                if can_send:
+                    target_email = recovery_env if (recovery_env and matching.get("role") == "Superadmin" and identifier == recovery_env) else matching.get("email", "").lower()
+                    otp = gen_otp()
+                    salt, digest = email_otp_module.hash_otp(otp)
+                    expires_at = (datetime.utcnow() + timedelta(minutes=cfg["otp_expiry_minutes"])).isoformat() + "Z"
+                    db.setdefault("otps", {})[otp_key] = {
+                        "otp_salt": salt,
+                        "otp_hash": digest,
+                        "expires_at": expires_at,
+                        "attempts": 0,
+                        "resend_count": resend_count + (1 if existing_otp else 0),
+                        "last_sent_ts": now_ts,
+                        "admin_id": matching["id"]
+                    }
+                    send_email_otp(db, target_email, otp, purpose="password_reset", recipient_name=matching["name"], usage_category="admin_recovery")
+                    save_db(db)
+            self._send_json(200, {
                 "status": "success",
-                "message": "If an administrator account exists for this identifier, a reset code has been dispatched."
-            }).encode("utf-8"))
+                "cooldown_seconds": cooldown_sec,
+                "message": "If an active administrator account matches that email or Admin ID, a 6-digit reset code has been dispatched."
+            })
             return
 
         # 0E. ADMIN COMPLETE FORGOT PASSWORD (OTP + NEW PASSWORD)
         elif path == "/api/admin/complete-forgot-password":
-            identifier = (data.get("email") or data.get("admin_id") or "").strip().lower()
+            identifier = (data.get("email") or data.get("admin_id") or data.get("email_or_id") or data.get("username") or "").strip().lower()
             otp_code = (data.get("otp") or "").strip()
             new_password = data.get("new_password") or ""
+            confirm_password = data.get("confirm_password")
             if not identifier or not otp_code or not new_password:
-                self._set_headers(400)
-                self.wfile.write(json.dumps({"error": "Email/Admin ID, OTP code, and new password are required."}).encode("utf-8"))
+                self._send_json(400, {"error": "Email/Admin ID, 6-digit reset code, and new password are required."})
+                return
+            if not re.fullmatch(r"\d{6}", otp_code):
+                self._send_json(400, {"error": "Recovery code must be exactly 6 digits."})
+                return
+            if confirm_password is not None and confirm_password != new_password:
+                self._send_json(400, {"error": "New password and confirm password do not match."})
                 return
             is_valid_pw, pw_err = validate_password_complexity(new_password)
             if not is_valid_pw:
-                self._set_headers(400)
-                self.wfile.write(json.dumps({"error": pw_err}).encode("utf-8"))
+                self._send_json(400, {"error": pw_err})
                 return
-            otp_key = f"admin_reset_{identifier}"
+            recovery_env = (os.environ.get("ADMIN_RECOVERY_EMAIL") or "").strip().lower()
+            admin_acc = next(
+                (
+                    a for a in db.get("admins", [])
+                    if a.get("email", "").lower() == identifier
+                    or a.get("admin_id", "").lower() == identifier
+                    or (recovery_env and identifier == recovery_env and a.get("role") == "Superadmin")
+                ),
+                None,
+            )
+            if not admin_acc or not admin_acc.get("is_active", True):
+                self._send_json(400, {"error": "Invalid or expired reset code."})
+                return
+            otp_key = f"admin_reset_{admin_acc['id']}"
             otp_entry = db.get("otps", {}).get(otp_key)
             if not otp_entry:
-                self._set_headers(400)
-                self.wfile.write(json.dumps({"error": "Invalid or expired reset code."}).encode("utf-8"))
+                # Backward compatibility with legacy identifier-keyed OTP entries
+                legacy_key = f"admin_reset_{identifier}"
+                otp_entry = db.get("otps", {}).get(legacy_key)
+                if otp_entry:
+                    otp_key = legacy_key
+            if not otp_entry:
+                self._send_json(400, {"error": "Invalid or expired reset code."})
                 return
             cfg = email_otp_module.get_otp_settings()
             if otp_entry.get("attempts", 0) >= cfg["otp_max_attempts"]:
-                self._set_headers(429)
-                self.wfile.write(json.dumps({"error": "Too many failed attempts. Request a new reset code."}).encode("utf-8"))
+                self._send_json(429, {"error": "Too many failed attempts. Please request a new reset code."})
                 return
             try:
                 exp_dt = datetime.fromisoformat(otp_entry["expires_at"].replace("Z", ""))
-                if datetime.utcnow() > exp_dt:
-                    db["otps"].pop(otp_key, None)
-                    save_db(db)
-                    self._set_headers(400)
-                    self.wfile.write(json.dumps({"error": "Reset code has expired. Please request a new one."}).encode("utf-8"))
-                    return
             except Exception:
-                pass
+                db["otps"].pop(otp_key, None)
+                save_db(db)
+                self._send_json(400, {"error": "Reset code has expired. Please request a new one."})
+                return
+            if datetime.utcnow() > exp_dt:
+                db["otps"].pop(otp_key, None)
+                save_db(db)
+                self._send_json(400, {"error": "Reset code has expired. Please request a new one."})
+                return
             if not email_otp_module.verify_otp_hash(otp_code, otp_entry["otp_salt"], otp_entry["otp_hash"]):
                 otp_entry["attempts"] = otp_entry.get("attempts", 0) + 1
                 save_db(db)
-                self._set_headers(400)
-                self.wfile.write(json.dumps({"error": "Incorrect reset code."}).encode("utf-8"))
+                self._send_json(400, {"error": "Incorrect reset code."})
                 return
-            admin_acc = next((a for a in db.get("admins", []) if a.get("id") == otp_entry.get("admin_id")), None)
-            if not admin_acc:
-                self._set_headers(404)
-                self.wfile.write(json.dumps({"error": "Administrator account not found."}).encode("utf-8"))
+            new_hash = hash_pw(new_password)
+            if hmac.compare_digest(admin_acc.get("password_hash") or "", new_hash):
+                self._send_json(400, {"error": "New password must be different from your current password."})
                 return
-            admin_acc["password_hash"] = hash_pw(new_password)
+            admin_acc["password_hash"] = new_hash
             db["otps"].pop(otp_key, None)
             sessions = db.get("admin_sessions", {})
             for tok in [t for t, s in sessions.items() if s.get("admin_id") == admin_acc.get("id")]:
                 sessions.pop(tok, None)
             self.log_audit(db, admin_acc.get("email", identifier), "ADMIN_PASSWORD_RESET", admin_acc.get("email", identifier), "Admin password reset via OTP verification")
             save_db(db)
-            self._set_headers(200)
-            self.wfile.write(json.dumps({"status": "success", "message": "Administrator password updated successfully. Please sign in."}).encode("utf-8"))
+            self._send_json(200, {"status": "success", "message": "Administrator password updated successfully. Please sign in with your new password."})
             return
 
         # 1. REGISTRATION WITH REAL EMAIL OTP VERIFICATION
