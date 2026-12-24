@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../../core/network/api_error_handler.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../shared/widgets/soulsync_button.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -136,6 +137,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
   }
 
   Future<void> _sendPulse() async {
+    if (_isSendingPulse) return;
     final user = ref.read(currentUserProvider);
     if (user == null || !user.isConnectedToPartner) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -165,26 +167,40 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
 
       if (mounted) {
         if (res.statusCode == 200 || res.statusCode == 201) {
+          final body = ApiErrorHandler.decodeJsonMap(res);
+          final pushSent = body['fcm_dispatched'] ?? body['push_sent'];
           setState(() {
             _pulseHistory.insert(0, 'You sent "${pulse.name} ${pulse.emoji}" • Just now');
           });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('✨ ${pulse.name} ${pulse.emoji} pulse delivered to your partner!'),
+              content: Text(
+                pushSent == false
+                    ? 'Pulse saved! Partner will see it when they open SoulSync.'
+                    : '✨ ${pulse.name} ${pulse.emoji} pulse delivered to your partner!',
+              ),
               duration: const Duration(seconds: 2),
-              backgroundColor: pulse.color,
+              backgroundColor: pushSent == false ? AppColors.info : pulse.color,
             ),
           );
         } else {
+          final body = ApiErrorHandler.decodeJsonMap(res);
+          final serverMsg = (body['error'] ?? body['message'])?.toString();
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Failed to deliver pulse. Please try again.')),
+            SnackBar(
+              content: Text(
+                (serverMsg != null && serverMsg.isNotEmpty)
+                    ? ApiErrorHandler.friendlyMessage(serverMsg)
+                    : 'Our server could not deliver this pulse (HTTP ${res.statusCode}). Please try again.',
+              ),
+            ),
           );
         }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unable to send pulse. Please check your internet connection.')),
+          SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))),
         );
       }
     } finally {
@@ -193,6 +209,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
   }
 
   Future<void> _submitMood() async {
+    if (_isSavingMood) return;
     final user = ref.read(currentUserProvider);
     if (user == null) return;
     final chosenMood = _moodItems[_selectedMoodIndex];
@@ -226,15 +243,23 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
           _moodNoteCtrl.clear();
           _fetchMoodData();
         } else {
+          final body = ApiErrorHandler.decodeJsonMap(res);
+          final serverMsg = (body['error'] ?? body['message'])?.toString();
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Failed to save mood. Please try again.')),
+            SnackBar(
+              content: Text(
+                (serverMsg != null && serverMsg.isNotEmpty)
+                    ? ApiErrorHandler.friendlyMessage(serverMsg)
+                    : 'Failed to save mood. Please try again.',
+              ),
+            ),
           );
         }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unable to save mood. Please check your internet connection.')),
+          SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))),
         );
       }
     } finally {

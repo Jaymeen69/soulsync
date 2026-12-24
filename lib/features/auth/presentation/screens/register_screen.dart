@@ -188,18 +188,18 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                               Container(
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: AppColors.error.withOpacity(0.08),
+                                  color: context.ssErrorBg,
                                   borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: AppColors.error.withOpacity(0.25)),
+                                  border: Border.all(color: context.ssErrorBorder),
                                 ),
                                 child: Row(
                                   children: [
-                                    const Icon(Icons.error_outline_rounded, color: AppColors.error, size: 20),
+                                    Icon(Icons.error_outline_rounded, color: context.ssErrorIcon, size: 20),
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: Text(
                                         _errorMessage!,
-                                        style: const TextStyle(color: AppColors.error, fontSize: 13, height: 1.3),
+                                        style: TextStyle(color: context.ssErrorText, fontSize: 13, fontWeight: FontWeight.w500, height: 1.35),
                                       ),
                                     ),
                                   ],

@@ -25,6 +25,7 @@ class NotificationService {
   static final FlutterLocalNotificationsPlugin _local =
       FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
+  static bool _fcmListenersAttached = false;
   static String? _lastRegisteredUserId;
   static void Function(String route)? onNavigateRoute;
 
@@ -120,40 +121,43 @@ class NotificationService {
         fcm.onTokenRefresh.listen((newTok) => _uploadToken(userId, newTok));
       }
 
-      FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
-        final notif = msg.notification;
-        final isPulse = (msg.data['type'] ?? '').toString() == 'love_pulse';
-        if (isPulse) {
-          triggerHeartbeatVibration();
-        }
-        if (notif == null && !isPulse) return;
-        final ch = isPulse ? _pulseChannel : _channel;
-        _local.show(
-          notif?.hashCode ?? DateTime.now().millisecondsSinceEpoch,
-          notif?.title ?? (msg.data['sender_name'] != null ? '💖 ${msg.data['sender_name']} sent a Love Pulse' : 'SoulSync'),
-          notif?.body ?? (msg.data['pulse_type']?.toString() ?? ''),
-          NotificationDetails(
-            android: AndroidNotificationDetails(
-              ch.id,
-              ch.name,
-              channelDescription: ch.description,
-              importance: ch.importance,
-              priority: Priority.max,
-              enableVibration: true,
-              vibrationPattern: isPulse ? heartbeatVibrationPattern : null,
+      if (!_fcmListenersAttached) {
+        _fcmListenersAttached = true;
+        FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
+          final notif = msg.notification;
+          final isPulse = (msg.data['type'] ?? '').toString() == 'love_pulse';
+          if (isPulse) {
+            triggerHeartbeatVibration();
+          }
+          if (notif == null && !isPulse) return;
+          final ch = isPulse ? _pulseChannel : _channel;
+          _local.show(
+            notif?.hashCode ?? DateTime.now().millisecondsSinceEpoch,
+            notif?.title ?? (msg.data['sender_name'] != null ? '💖 ${msg.data['sender_name']} sent a Love Pulse' : 'SoulSync'),
+            notif?.body ?? (msg.data['pulse_type']?.toString() ?? ''),
+            NotificationDetails(
+              android: AndroidNotificationDetails(
+                ch.id,
+                ch.name,
+                channelDescription: ch.description,
+                importance: ch.importance,
+                priority: Priority.max,
+                enableVibration: true,
+                vibrationPattern: isPulse ? heartbeatVibrationPattern : null,
+              ),
             ),
-          ),
-          payload: jsonEncode(msg.data),
-        );
-      });
+            payload: jsonEncode(msg.data),
+          );
+        });
 
-      FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage msg) {
-        _handleNotificationData(msg.data);
-      });
+        FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage msg) {
+          _handleNotificationData(msg.data);
+        });
 
-      final initialMsg = await fcm.getInitialMessage();
-      if (initialMsg != null) {
-        _handleNotificationData(initialMsg.data);
+        final initialMsg = await fcm.getInitialMessage();
+        if (initialMsg != null) {
+          _handleNotificationData(initialMsg.data);
+        }
       }
     } catch (e) {
       debugPrint('[SoulSync FCM] Setup skipped: $e');

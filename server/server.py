@@ -24,7 +24,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, urlencode
 import urllib.request
 import urllib.error
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_FILE = os.path.join(BASE_DIR, "database.json")
@@ -395,6 +395,41 @@ def verify_admin_session(handler, db, required_role=None):
     
     return admin, None
 
+PRESENCE_TTL_SECONDS = 60
+
+
+def _is_user_presence_online(db, user_id):
+    if not user_id:
+        return False
+    rec = (db.get("user_presence") or {}).get(user_id)
+    if not isinstance(rec, dict) or not rec.get("is_online"):
+        return False
+    ts = rec.get("last_heartbeat")
+    if not ts:
+        return False
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - dt).total_seconds()
+        return age <= PRESENCE_TTL_SECONDS
+    except Exception:
+        return False
+
+
+def _set_user_presence(db, user_id, is_online):
+    if not user_id:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    db.setdefault("user_presence", {})[user_id] = {
+        "is_online": bool(is_online),
+        "last_heartbeat": now_iso,
+    }
+    u = next((x for x in db.get("users", []) if x.get("id") == user_id), None)
+    if u is not None:
+        u["last_active"] = now_iso
+
+
 class SoulSyncAPIHandler(BaseHTTPRequestHandler):
     def _set_headers(self, status=200, content_length=None):
         self.send_response(status)
@@ -670,10 +705,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                             p_priv = auth_security_module.get_user_preferences(db, partner_user["id"])["privacy"]
                             p_online = False
                             if p_priv.get("show_online_status", True):
-                                p_online = any(
-                                    s.get("user_id") == partner_user["id"] and s.get("is_active")
-                                    for s in db.get("user_sessions", {}).values()
-                                )
+                                p_online = _is_user_presence_online(db, partner_user["id"])
                             p_last_seen = None
                             if p_priv.get("show_last_seen", True):
                                 p_last_seen = partner_user.get("last_active")
@@ -848,10 +880,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             if partner_user:
                 p_priv = auth_security_module.get_user_preferences(db, partner_user["id"])["privacy"]
                 if p_priv.get("show_online_status", True):
-                    partner_online = any(
-                        s.get("user_id") == partner_user["id"] and s.get("is_active")
-                        for s in db.get("user_sessions", {}).values()
-                    )
+                    partner_online = _is_user_presence_online(db, partner_user["id"])
                 if p_priv.get("show_last_seen", True):
                     partner_last_seen = partner_user.get("last_active") or "Recently"
             self._set_headers(200)
@@ -1695,11 +1724,29 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             if tok and tok in db.get("user_sessions", {}):
                 uid = uid or db["user_sessions"][tok].get("user_id")
                 db["user_sessions"].pop(tok, None)
+            if uid:
+                _set_user_presence(db, uid, False)
             if uid and data.get("unregister_fcm", True):
                 auth_security_module.unregister_fcm_token(db, uid)
             save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", "message": "Signed out securely."}).encode("utf-8"))
+
+        # 4A-2. REAL-TIME PRESENCE HEARTBEAT (Couple-scoped via /api/chat/status, 60s TTL)
+        elif path == "/api/presence/heartbeat":
+            sess, _ = auth_security_module.verify_user_session_token(self, db)
+            if not sess:
+                self._send_json(401, {"error": "Authentication required."})
+                return
+            uid = sess.get("user_id")
+            online_flag = bool(data.get("online", True))
+            _set_user_presence(db, uid, online_flag)
+            save_db(db)
+            self._send_json(200, {
+                "status": "success",
+                "online": online_flag,
+                "ttl_seconds": PRESENCE_TTL_SECONDS,
+            })
 
         # 4B. VERIFIED GOOGLE SOCIAL LOGIN (Requires genuine Google ID token)
         elif path == "/api/auth/social":
@@ -2780,9 +2827,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
 
         # 17. LOVE PULSES
         elif path == "/api/pulse":
-            auth_user, _ = verify_user_session_token(self, db)
-            sender_id = (data.get("sender_id") or (auth_user.get("id") if auth_user else "") or "").strip()
-            sender_user = auth_user or next((u for u in db.get("users", []) if u.get("id") == sender_id), None)
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            sess, _ = auth_security_module.verify_user_session_token(self, db) if auth_h else (None, None)
+            sender_id = (data.get("sender_id") or (sess.get("user_id") if sess else "") or "").strip()
+            sender_user = next((u for u in db.get("users", []) if u.get("id") == sender_id), None)
             sender = (sender_user.get("name") if sender_user else None) or data.get("sender", "Partner")
             pulse_type = data.get("type", "Love ❤️")
             couple_id = (data.get("couple_id") or (sender_user.get("couple_id") if sender_user else "") or "").strip()
@@ -2834,7 +2882,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                         "pulse_id": new_pulse["id"],
                     },
                 )
-                fcm_sent = bool(push_res and push_res.get("sent", 0) > 0)
+                if isinstance(push_res, tuple):
+                    fcm_sent = bool(push_res[0])
+                else:
+                    fcm_sent = bool(push_res and push_res.get("sent", 0) > 0)
             save_db(db)
             self._send_json(201, {
                 "status": "success",

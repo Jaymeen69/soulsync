@@ -526,6 +526,19 @@ def _update_achievements(db, couple_id):
     db["arcade_achievements"][couple_id] = sorted(earned)
 
 
+def _compute_duration_seconds(sess):
+    if sess.get("duration_seconds") is not None:
+        return sess.get("duration_seconds")
+    st = sess.get("state") or {}
+    if st.get("completion_seconds"):
+        return int(st["completion_seconds"])
+    start = _parse_iso(sess.get("started_at") or sess.get("created_at"))
+    end = _parse_iso(sess.get("completed_at") or sess.get("updated_at"))
+    if start and end and end >= start:
+        return max(1, int((end - start).total_seconds()))
+    return None
+
+
 def get_couple_arcade_stats(db, couple_id, user_id):
     completed = [s for s in db.get("arcade_sessions", []) if s.get("couple_id") == couple_id and s.get("status") in ("completed", "forfeited")]
     wins = sum(1 for s in completed if s.get("winner_id") == user_id)
@@ -533,9 +546,24 @@ def get_couple_arcade_stats(db, couple_id, user_id):
     coop = sum(1 for s in completed if s.get("is_cooperative_win"))
     losses = max(0, len(completed) - wins - draws - coop)
     counts = {}
+    player_stats = {}
     for s in completed:
         gt = s.get("game_type")
         counts[gt] = counts.get(gt, 0) + 1
+        p1, p2 = s.get("player1_id"), s.get("player2_id")
+        for pid, pname in ((p1, s.get("player1_name") or "Player 1"), (p2, s.get("player2_name") or "Player 2")):
+            if not pid:
+                continue
+            ps = player_stats.setdefault(pid, {"user_id": pid, "name": pname, "played": 0, "wins": 0, "losses": 0, "draws": 0, "coop": 0})
+            ps["played"] += 1
+            if s.get("is_cooperative_win"):
+                ps["coop"] += 1
+            elif s.get("is_draw"):
+                ps["draws"] += 1
+            elif s.get("winner_id") == pid:
+                ps["wins"] += 1
+            elif s.get("winner_id"):
+                ps["losses"] += 1
     fav = max(counts.items(), key=lambda kv: kv[1])[0] if counts else None
     attempts = [a for a in db.get("quiz_attempts", []) if a.get("couple_id") == couple_id]
     pcts = [float(a.get("percentage", 0)) for a in attempts]
@@ -547,6 +575,7 @@ def get_couple_arcade_stats(db, couple_id, user_id):
         "draws": draws,
         "cooperative_completed": coop,
         "favorite_game": fav,
+        "player_stats": list(player_stats.values()),
         "completed_quizzes": len(attempts),
         "average_quiz_score": round(sum(pcts) / len(pcts), 1) if pcts else 0.0,
         "highest_quiz_score": int(best_pct) if best_pct == int(best_pct) else round(best_pct, 1),
@@ -638,6 +667,21 @@ def handle_arcade_post(handler, path, data, db, save_db_fn, send_json):
         if not partner:
             send_json(400, {"error": "Connect with your partner to play multiplayer games."})
             return True
+
+        # Prevent duplicate active/pending room creation for the same couple + game type
+        for existing in db["arcade_sessions"]:
+            if (
+                existing.get("couple_id") == couple_id
+                and existing.get("game_type") == gtype
+                and existing.get("status") in ("invited", "active")
+            ):
+                if not _check_session_timeouts(existing):
+                    send_json(200, {
+                        "status": "success",
+                        "deduplicated": True,
+                        "session": _sanitize_session_for_viewer(existing, user["id"]),
+                    })
+                    return True
 
         sess = {
             "id": f"game_{int(datetime.now(timezone.utc).timestamp())}_{random.randint(1000, 9999)}",
@@ -737,6 +781,10 @@ def handle_arcade_post(handler, path, data, db, save_db_fn, send_json):
         sess["version"] += 1
         sess["updated_at"] = _now_iso()
         if sess.get("status") == "completed":
+            sess.setdefault("completed_at", _now_iso())
+            dur = _compute_duration_seconds(sess)
+            if dur is not None:
+                sess["duration_seconds"] = dur
             _update_achievements(db, sess["couple_id"])
         save_db_fn(db)
         send_json(200, {"status": "success", "session": _sanitize_session_for_viewer(sess, user["id"])})
@@ -757,6 +805,10 @@ def handle_arcade_post(handler, path, data, db, save_db_fn, send_json):
             sess["status"] = "forfeited"
             sess["forfeited_by"] = user["id"]
             sess["winner_id"] = other
+            sess.setdefault("completed_at", _now_iso())
+            dur = _compute_duration_seconds(sess)
+            if dur is not None:
+                sess["duration_seconds"] = dur
             _update_achievements(db, sess["couple_id"])
         else:
             sess["status"] = "left"

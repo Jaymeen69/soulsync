@@ -13,7 +13,13 @@ class ApiErrorHandler {
   static Map<String, dynamic> decodeJsonMap(http.Response res) {
     final trimmed = res.body.trim();
     if (trimmed.isEmpty) {
-      if (res.statusCode >= 500 || res.statusCode == 401 || res.statusCode == 404) {
+      if (res.statusCode == 401) {
+        throw Exception(sessionExpiredMsg);
+      }
+      if (res.statusCode == 408 || res.statusCode == 504) {
+        throw Exception(timeoutMsg);
+      }
+      if (res.statusCode >= 500 || res.statusCode == 404) {
         throw Exception(serverUnavailableMsg);
       }
       return <String, dynamic>{};
@@ -28,6 +34,9 @@ class ApiErrorHandler {
       if (kDebugMode) {
         debugPrint('[SoulSync API] Non-JSON HTTP ${res.statusCode} response received.');
       }
+      if (res.statusCode == 401) {
+        throw Exception(sessionExpiredMsg);
+      }
       if (res.statusCode == 408 || res.statusCode == 504) {
         throw Exception(timeoutMsg);
       }
@@ -36,21 +45,29 @@ class ApiErrorHandler {
   }
 
   static const String noInternetMsg =
-      'No internet connection. Please check your network.';
+      'No internet connection. Check your connection and try again.';
   static const String serverUnavailableMsg =
-      'SoulSync is temporarily unavailable. Please try again.';
+      'Our server is currently unavailable. Please try again shortly.';
   static const String databaseUnavailableMsg =
-      'We are experiencing a temporary service issue. Please try again later.';
+      'Our service is temporarily unavailable. Please try again later.';
   static const String sessionExpiredMsg =
       'Your session has expired. Please sign in again.';
   static const String timeoutMsg =
-      'The connection is taking longer than expected. Please try again.';
+      'Request timed out. Please try again.';
+  static const String googleAuthFailedMsg =
+      'Google sign-in failed. Please try again.';
+  static const String googleConfigErrorMsg =
+      'Sign-in is temporarily unavailable. Please contact support if the issue continues.';
+  static const String invalidCredentialsMsg =
+      'Incorrect email or password.';
+  static const String accountExistsMsg =
+      'An account with this email already exists.';
   static const String otpSendFailedMsg =
       "We couldn't send your verification code. Please try again.";
   static const String invalidOtpMsg =
       'The verification code is incorrect.';
   static const String expiredOtpMsg =
-      'Your verification code has expired. Please request a new code.';
+      'Your OTP has expired. Request a new OTP.';
 
   /// Converts any exception or raw error string into a safe, user-friendly message.
   static String friendlyMessage(Object error, {String? fallback}) {
@@ -67,20 +84,42 @@ class ApiErrorHandler {
 
     if (lower.contains('failed host lookup') ||
         lower.contains('network is unreachable') ||
+        lower.contains('no address associated') ||
         lower.contains('software caused connection abort')) {
       return noInternetMsg;
     }
 
-    if (error is SocketException ||
-        error is http.ClientException ||
-        error is HandshakeException ||
-        lower.contains('clientexception') ||
-        lower.contains('socketexception') ||
-        lower.contains('no route to host') ||
-        lower.contains('connection refused') ||
-        lower.contains('connection reset') ||
-        lower.contains('errno =')) {
-      return serverUnavailableMsg;
+    if (lower.contains('google sign-in was cancelled') || lower.contains('cancelled')) {
+      return 'Google sign-in was cancelled.';
+    }
+
+    if (lower.contains('missing id token') ||
+        lower.contains('not configured for this build') ||
+        lower.contains('apiexception: 10') ||
+        lower.contains('developer_error') ||
+        lower.contains('sign_in_failed') ||
+        lower.contains('12500')) {
+      return googleConfigErrorMsg;
+    }
+
+    if (lower.contains('google sign-in failed') || lower.contains('google auth')) {
+      return googleAuthFailedMsg;
+    }
+
+    if (lower.contains('incorrect email') ||
+        lower.contains('incorrect password') ||
+        lower.contains('invalid credentials') ||
+        lower.contains('invalid email or password')) {
+      return invalidCredentialsMsg;
+    }
+
+    if (lower.contains('session expired') ||
+        lower.contains('invalid or expired session')) {
+      return sessionExpiredMsg;
+    }
+
+    if (lower.contains('already exists') || lower.contains('already registered')) {
+      return accountExistsMsg;
     }
 
     if (lower.contains('expired') && (lower.contains('otp') || lower.contains('code'))) {
@@ -99,8 +138,20 @@ class ApiErrorHandler {
       return otpSendFailedMsg;
     }
 
-    // Strip any accidental URLs, IPs, or ports from backend/unknown messages.
-    if (RegExp(r'(https?://|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|:\d{4,5})').hasMatch(raw)) {
+    if (error is SocketException ||
+        error is http.ClientException ||
+        error is HandshakeException ||
+        lower.contains('clientexception') ||
+        lower.contains('socketexception') ||
+        lower.contains('no route to host') ||
+        lower.contains('connection refused') ||
+        lower.contains('connection reset') ||
+        lower.contains('errno =')) {
+      return serverUnavailableMsg;
+    }
+
+    // Strip any accidental URLs, IPs, ports, or stack traces from backend/unknown messages.
+    if (RegExp(r'(https?://|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|:\d{4,5}|stacktrace|#0\s)').hasMatch(raw)) {
       return fallback ?? serverUnavailableMsg;
     }
 

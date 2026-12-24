@@ -1632,15 +1632,18 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
     final likedCurrent = _isTrackLiked(pb.videoId);
     final disableAnim = MediaQuery.disableAnimationsOf(context);
 
-    return NestedScrollView(
-      headerSliverBuilder: (context, _) => [
-        SliverToBoxAdapter(
-          child: Column(
-            children: [
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 100;
+    final showVideoSurface =
+        !keyboardOpen && pb.videoId != null && _playerErrorMsg == null;
+
+    return SafeArea(
+      top: false,
+      child: Column(
+        children: [
               // 1. Partner Presence & Mode Header
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
                     colors: [Color(0xFF23113A), Color(0xFF42195C)],
@@ -1878,79 +1881,74 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
                   ),
                 ),
 
-              // 2. Always-Mounted YouTube Player & Controls
+              // 2. Always-Mounted YouTube Player & Controls (fixed below AppBar so native WebView never overlaps status/app bar)
               Container(
                 color: context.ssSurface,
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
                 child: Column(
                   children: [
+                    // Keep YoutubePlayer mounted in one slot; collapse height to 0 when track is unavailable/unembeddable or keyboard is open
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(14),
                       child: SizedBox(
-                        height: 188,
+                        height: showVideoSurface ? 168 : 0,
                         width: double.infinity,
-                        child: Center(
-                          child: AspectRatio(
-                            aspectRatio: 16 / 9,
-                            child: Stack(
-                              children: [
-                                Positioned.fill(
-                                  child: YoutubePlayer(
-                                    controller: _ytController,
-                                    aspectRatio: 16 / 9,
-                                  ),
-                                ),
-                                if (pb.videoId == null)
-                                  Positioned.fill(
-                                    child: Container(
-                                      decoration: const BoxDecoration(
-                                        gradient: LinearGradient(
-                                          colors: [
-                                            Color(0xFF321754),
-                                            Color(0xFF7B2869)
-                                          ],
-                                        ),
-                                      ),
-                                      child: const Center(
-                                        child: Column(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            Icon(Icons.music_note_rounded,
-                                                color: Colors.white70,
-                                                size: 38),
-                                            SizedBox(height: 8),
-                                            Padding(
-                                              padding: EdgeInsets.symmetric(
-                                                  horizontal: 16),
-                                              child: Text(
-                                                'Search a song or paste a YouTube URL below to start listening together 🎶',
-                                                style: TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w600),
-                                                textAlign: TextAlign.center,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
+                        child: ColoredBox(
+                          color: Colors.black,
+                          child: Center(
+                            child: AspectRatio(
+                              aspectRatio: 16 / 9,
+                              child: YoutubePlayer(
+                                controller: _ytController,
+                                aspectRatio: 16 / 9,
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
 
-                    if (_needsManualTap) ...[
+                    if (!keyboardOpen && pb.videoId == null)
+                      Container(
+                        width: double.infinity,
+                        height: 112,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF321754), Color(0xFF7B2869)],
+                          ),
+                        ),
+                        child: const Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.music_note_rounded,
+                                  color: Colors.white70, size: 32),
+                              SizedBox(height: 6),
+                              Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 16),
+                                child: Text(
+                                  'Search a song or paste a YouTube URL below to start listening together 🎶',
+                                  style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                    if (_needsManualTap && showVideoSurface) ...[
                       const SizedBox(height: 6),
                       SizedBox(
                         width: double.infinity,
                         child: ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
                               backgroundColor: AppColors.accent,
+                              foregroundColor: Colors.white,
                               minimumSize: const Size(0, 38)),
                           onPressed: () async {
                             setState(() => _needsManualTap = false);
@@ -1963,28 +1961,71 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
                     ],
 
                     if (_playerErrorMsg != null) ...[
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 4),
                       Container(
+                        width: double.infinity,
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
+                            horizontal: 12, vertical: 10),
                         decoration: BoxDecoration(
-                          color: AppColors.error.withValues(alpha: 0.12),
+                          color: context.ssWarningBg,
                           borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: context.ssWarningBorder),
                         ),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Icon(Icons.error_outline_rounded,
-                                color: AppColors.error, size: 18),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(_playerErrorMsg!,
-                                  style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: context.ssTextPrimary)),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(Icons.music_off_rounded,
+                                    color: context.ssWarningIcon, size: 18),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _playerErrorMsg!,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: context.ssWarningText,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                            TextButton(
-                              onPressed: () => _sendPlaybackControl('next'),
-                              child: const Text('Next Song'),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                TextButton.icon(
+                                  onPressed: () => _bottomTabCtrl.animateTo(0),
+                                  icon: Icon(Icons.search_rounded,
+                                      size: 16, color: context.ssWarningText),
+                                  label: Text(
+                                    'Search',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: context.ssWarningText,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: context.ssPrimary,
+                                    foregroundColor: context.ssOnPrimary,
+                                    minimumSize: const Size(0, 32),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12),
+                                  ),
+                                  onPressed: () => _sendPlaybackControl('next'),
+                                  icon: const Icon(Icons.skip_next_rounded,
+                                      size: 16),
+                                  label: const Text('Next Song',
+                                      style: TextStyle(fontSize: 12)),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -2364,37 +2405,34 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-        SliverPersistentHeader(
-          pinned: true,
-          delegate: _StickyTabBarDelegate(
-            TabBar(
-              controller: _bottomTabCtrl,
-              labelColor: context.ssPrimary,
-              unselectedLabelColor: context.ssTextSecondary,
-              indicatorColor: context.ssPrimary,
-              labelStyle:
-                  const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-              tabs: [
-                const Tab(text: 'Search 🔍'),
-                Tab(text: 'Queue (${room.queue.length})'),
-                Tab(text: 'Playlists (${_playlists.length})'),
-                const Tab(text: 'Couple ✨'),
-              ],
-            ),
-            context.ssSurface,
-          ),
-        ),
-      ],
-      body: TabBarView(
-        controller: _bottomTabCtrl,
-        children: [
-          _buildSearchTab(user, room, amHost),
-          _buildQueueTab(room, amHost),
-          _buildPlaylistsTab(user, room, amHost),
-          _buildCoupleExtrasTab(user, room, curTrack, amHost),
+              Container(
+                color: context.ssSurface,
+                child: TabBar(
+                  controller: _bottomTabCtrl,
+                  labelColor: context.ssPrimary,
+                  unselectedLabelColor: context.ssTextSecondary,
+                  indicatorColor: context.ssPrimary,
+                  labelStyle:
+                      const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  tabs: [
+                    const Tab(text: 'Search 🔍'),
+                    Tab(text: 'Queue (${room.queue.length})'),
+                    Tab(text: 'Playlists (${_playlists.length})'),
+                    const Tab(text: 'Couple ✨'),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: TabBarView(
+                  controller: _bottomTabCtrl,
+                  children: [
+                    _buildSearchTab(user, room, amHost),
+                    _buildQueueTab(room, amHost),
+                    _buildPlaylistsTab(user, room, amHost),
+                    _buildCoupleExtrasTab(user, room, curTrack, amHost),
+                  ],
+                ),
+              ),
         ],
       ),
     );
@@ -3252,28 +3290,6 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen>
       ],
     );
   }
-}
-
-class _StickyTabBarDelegate extends SliverPersistentHeaderDelegate {
-  final TabBar _tabBar;
-  final Color bgColor;
-
-  _StickyTabBarDelegate(this._tabBar, this.bgColor);
-
-  @override
-  double get minExtent => _tabBar.preferredSize.height;
-  @override
-  double get maxExtent => _tabBar.preferredSize.height;
-
-  @override
-  Widget build(
-      BuildContext context, double shrinkOffset, bool overlapsContent) {
-    return Container(color: bgColor, child: _tabBar);
-  }
-
-  @override
-  bool shouldRebuild(covariant _StickyTabBarDelegate oldDelegate) =>
-      bgColor != oldDelegate.bgColor;
 }
 
 class _RecapChip extends StatelessWidget {

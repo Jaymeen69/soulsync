@@ -677,21 +677,30 @@ class AuthNotifier extends StateNotifier<AsyncValue<SoulSyncUser?>> {
     throw Exception(body['error'] ?? 'Failed to export personal data.');
   }
 
-  /// 16. Sign out (invalidates backend session, Google Sign-In, & unregisters FCM token)
+  /// 16. Sign out (invalidates backend session, marks offline, Google Sign-In, & unregisters FCM token)
   Future<void> signOut() async {
     final uid = state.valueOrNull?.id;
-    try {
-      if (uid != null) {
-        await NotificationService.unregisterForUser(uid);
-        await http
-            .post(
-              Uri.parse('$apiBaseUrl/api/auth/logout'),
-              headers: authHeaders(),
-              body: jsonEncode({'user_id': uid, if (_sessionToken != null) 'token': _sessionToken}),
-            )
-            .timeout(const Duration(seconds: 15));
+    final hadToken = _sessionToken != null && _sessionToken!.isNotEmpty;
+    if (uid != null && hadToken) {
+      final res = await http
+          .post(
+            Uri.parse('$apiBaseUrl/api/auth/logout'),
+            headers: authHeaders(),
+            body: jsonEncode({'user_id': uid, 'token': _sessionToken}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode >= 500) {
+        final body = ApiErrorHandler.decodeJsonMap(res);
+        throw Exception(
+          body['error']?.toString() ??
+              'Unable to log out right now. Please try again.',
+        );
       }
-    } catch (_) {}
+      // Best-effort FCM token unregister after backend confirms logout
+      try {
+        await NotificationService.unregisterForUser(uid);
+      } catch (_) {}
+    }
     try {
       await GoogleSignIn().signOut();
     } catch (_) {}

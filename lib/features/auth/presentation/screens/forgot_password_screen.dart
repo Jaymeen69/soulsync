@@ -161,13 +161,12 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      extendBodyBehindAppBar: true,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
         leading: Padding(
-          padding: const EdgeInsets.only(left: 14, top: 8),
+          padding: const EdgeInsets.only(left: 14, top: 6),
           child: Container(
             decoration: BoxDecoration(
               color: context.ssSurface.withValues(alpha: 0.94),
@@ -188,14 +187,17 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           ),
         ),
       ),
+      extendBodyBehindAppBar: true,
       body: RomanticBackground(
         child: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Column(
+          child: Padding(
+            padding: const EdgeInsets.only(top: kToolbarHeight - 8),
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
@@ -248,18 +250,18 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                               Container(
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: AppColors.error.withOpacity(0.08),
+                                  color: context.ssErrorBg,
                                   borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: AppColors.error.withOpacity(0.25)),
+                                  border: Border.all(color: context.ssErrorBorder),
                                 ),
                                 child: Row(
                                   children: [
-                                    const Icon(Icons.error_outline_rounded, color: AppColors.error, size: 20),
+                                    Icon(Icons.error_outline_rounded, color: context.ssErrorIcon, size: 20),
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: Text(
                                         _errorMessage!,
-                                        style: const TextStyle(color: AppColors.error, fontSize: 13, height: 1.3),
+                                        style: TextStyle(color: context.ssErrorText, fontSize: 13, fontWeight: FontWeight.w500, height: 1.35),
                                       ),
                                     ),
                                   ],
@@ -272,18 +274,22 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                               Container(
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: AppColors.primary.withOpacity(0.08),
+                                  color: context.ssInfoBg,
                                   borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: AppColors.primary.withOpacity(0.2)),
+                                  border: Border.all(color: context.ssInfoBorder),
                                 ),
                                 child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Icon(Icons.mail_outline_rounded, color: AppColors.primary, size: 20),
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 1),
+                                      child: Icon(Icons.info_outline_rounded, color: context.ssInfoIcon, size: 20),
+                                    ),
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: Text(
                                         _statusMessage!,
-                                        style: const TextStyle(color: AppColors.primary, fontSize: 13, fontWeight: FontWeight.w500),
+                                        style: TextStyle(color: context.ssInfoText, fontSize: 13, fontWeight: FontWeight.w500, height: 1.35),
                                       ),
                                     ),
                                   ],
@@ -300,6 +306,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                       ),
                     ],
                   ],
+                  ),
                 ),
               ),
             ),

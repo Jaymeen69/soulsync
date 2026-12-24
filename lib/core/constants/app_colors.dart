@@ -141,4 +141,41 @@ extension SoulSyncThemeColors on BuildContext {
   Color get ssSecondary =>
       ssIsDark ? AppColors.secondaryDark : AppColors.secondaryLight;
   Color get ssAccent => ssIsDark ? AppColors.accentLight : AppColors.accent;
+
+  // Semantic Banner Colors (WCAG AA compliant in both Dark & Light modes)
+  Color get ssInfoBg =>
+      ssIsDark ? const Color(0xFF172554) : const Color(0xFFEFF6FF);
+  Color get ssInfoBorder =>
+      ssIsDark ? const Color(0xFF3B82F6) : const Color(0xFF93C5FD);
+  Color get ssInfoText =>
+      ssIsDark ? const Color(0xFFDBEAFE) : const Color(0xFF1E3A8A);
+  Color get ssInfoIcon =>
+      ssIsDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
+
+  Color get ssSuccessBg =>
+      ssIsDark ? const Color(0xFF052E16) : const Color(0xFFECFDF5);
+  Color get ssSuccessBorder =>
+      ssIsDark ? const Color(0xFF10B981) : const Color(0xFF6EE7B7);
+  Color get ssSuccessText =>
+      ssIsDark ? const Color(0xFFD1FAE5) : const Color(0xFF065F46);
+  Color get ssSuccessIcon =>
+      ssIsDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857);
+
+  Color get ssWarningBg =>
+      ssIsDark ? const Color(0xFF3B2106) : const Color(0xFFFFFBEB);
+  Color get ssWarningBorder =>
+      ssIsDark ? const Color(0xFFF59E0B) : const Color(0xFFFCD34D);
+  Color get ssWarningText =>
+      ssIsDark ? const Color(0xFFFEF3C7) : const Color(0xFF92400E);
+  Color get ssWarningIcon =>
+      ssIsDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
+
+  Color get ssErrorBg =>
+      ssIsDark ? const Color(0xFF3F1219) : const Color(0xFFFEF2F2);
+  Color get ssErrorBorder =>
+      ssIsDark ? const Color(0xFFF87171) : const Color(0xFFFCA5A5);
+  Color get ssErrorText =>
+      ssIsDark ? const Color(0xFFFEE2E2) : const Color(0xFF991B1B);
+  Color get ssErrorIcon =>
+      ssIsDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
 }

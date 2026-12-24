@@ -1179,20 +1179,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           style: TextStyle(color: context.ssPrimary, fontWeight: FontWeight.bold),
                         ),
                       ),
-                      if (_partnerOnline)
-                        Positioned(
-                          right: 0,
-                          bottom: 0,
-                          child: Container(
-                            width: 10,
-                            height: 10,
-                            decoration: BoxDecoration(
-                              color: AppColors.success,
-                              shape: BoxShape.circle,
-                              border: Border.all(color: context.ssSurface, width: 2),
-                            ),
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                          width: 11,
+                          height: 11,
+                          decoration: BoxDecoration(
+                            color: _partnerOnline
+                                ? AppColors.success
+                                : context.ssTextHint.withValues(alpha: 0.7),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: context.ssSurface, width: 2),
                           ),
                         ),
+                      ),
                     ],
                   ),
                   const SizedBox(width: 10),
@@ -1210,10 +1211,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               ? 'typing...'
                               : (_partnerOnline
                                   ? 'Online'
-                                  : (_partnerLastSeen.isNotEmpty && _partnerLastSeen != 'Hidden'
-                                      ? 'Last seen recently'
-                                      : 'Private chat')),
+                                  : (_partnerLastSeen.isNotEmpty &&
+                                          _partnerLastSeen != 'Hidden' &&
+                                          _partnerLastSeen != 'Recently'
+                                      ? 'Offline'
+                                      : 'Offline')),
                           style: AppTypography.caption.copyWith(
+                            fontWeight: FontWeight.w600,
                             color: _partnerTyping
                                 ? context.ssAccent
                                 : (_partnerOnline ? AppColors.success : context.ssTextSecondary),

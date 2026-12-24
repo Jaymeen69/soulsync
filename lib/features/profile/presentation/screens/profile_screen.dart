@@ -6,10 +6,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_typography.dart';
 import '../../../../core/network/api_error_handler.dart';
 import '../../../../core/router/route_names.dart';
+import '../../../../core/services/presence_service.dart';
 import '../../../../core/theme/theme_provider.dart';
 import '../../../../shared/utils/validators.dart';
 import '../../../../shared/widgets/soulsync_text_field.dart';
@@ -46,6 +48,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   bool _shareMood = true;
   bool _shareLocation = true;
   bool _hideNotifPreview = false;
+
+  // Loading / duplicate-tap guards
+  bool _isUploadingAvatar = false;
+  bool _isLoggingOut = false;
 
   @override
   void initState() {
@@ -92,44 +98,140 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?w=200',
   ];
 
+  ImageProvider? _avatarImageProvider(String? avatarUrl) {
+    if (avatarUrl == null || avatarUrl.trim().isEmpty) return null;
+    if (avatarUrl.startsWith('data:image/')) {
+      final commaIdx = avatarUrl.indexOf(',');
+      if (commaIdx != -1) {
+        try {
+          return MemoryImage(base64Decode(avatarUrl.substring(commaIdx + 1)));
+        } catch (_) {
+          return null;
+        }
+      }
+      return null;
+    }
+    return NetworkImage(avatarUrl);
+  }
+
+  Future<void> _saveAvatarUrl(SoulSyncUser user, String avatarUrl) async {
+    if (_isUploadingAvatar) return;
+    setState(() => _isUploadingAvatar = true);
+    try {
+      final res = await http.post(
+        Uri.parse('${AuthNotifier.apiBaseUrl}/api/account/update-profile'),
+        headers: AuthNotifier.authHeaders(),
+        body: jsonEncode({'user_id': user.id, 'avatar_url': avatarUrl}),
+      );
+      if (res.statusCode >= 400) {
+        final body = ApiErrorHandler.decodeJsonMap(res);
+        throw Exception(body['error'] ?? 'Failed to update profile picture.');
+      }
+      await ref.read(authProvider.notifier).updateProfile(avatarUrl: avatarUrl);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('✨ Profile picture updated!')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ApiErrorHandler.friendlyMessage(e))),
+      );
+    } finally {
+      if (mounted) setState(() => _isUploadingAvatar = false);
+    }
+  }
+
+  Future<void> _pickAndUploadAvatar(SoulSyncUser user, ImageSource source) async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: source,
+        maxWidth: 512,
+        maxHeight: 512,
+        imageQuality: 75,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 650 * 1024) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Image is too large (max 650 KB). Please pick a smaller photo.')),
+        );
+        return;
+      }
+      final ext = picked.path.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
+      final dataUrl = 'data:image/$ext;base64,${base64Encode(bytes)}';
+      await _saveAvatarUrl(user, dataUrl);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not pick image: ${ApiErrorHandler.friendlyMessage(e)}')),
+      );
+    }
+  }
+
   void _showAvatarPicker(SoulSyncUser user) {
     showModalBottomSheet(
       context: context,
       backgroundColor: context.ssSurface,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Choose Your Profile Picture ✨', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ctx.ssTextPrimary)),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 16,
-              runSpacing: 16,
-              children: _avatars.map((url) {
-                return InkWell(
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    await http.post(
-                      Uri.parse('${AuthNotifier.apiBaseUrl}/api/account/update-profile'),
-                      headers: {'Content-Type': 'application/json'},
-                      body: jsonEncode({'user_id': user.id, 'avatar_url': url}),
-                    );
-                    ref.read(authRepositoryProvider).updateProfile(avatarUrl: url);
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✨ Profile picture updated!')));
-                  },
-                  child: CircleAvatar(
-                    radius: 32,
-                    backgroundImage: NetworkImage(url),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Choose Your Profile Picture ✨', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ctx.ssTextPrimary)),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _pickAndUploadAvatar(user, ImageSource.gallery);
+                      },
+                      icon: const Icon(Icons.photo_library_rounded, size: 18),
+                      label: const Text('Upload Photo'),
+                    ),
                   ),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 12),
-          ],
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _pickAndUploadAvatar(user, ImageSource.camera);
+                      },
+                      icon: const Icon(Icons.camera_alt_rounded, size: 18),
+                      label: const Text('Take Photo'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text('Or pick a preset avatar:', style: TextStyle(fontSize: 12.5, color: ctx.ssTextSecondary)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 16,
+                runSpacing: 16,
+                children: _avatars.map((url) {
+                  return InkWell(
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _saveAvatarUrl(user, url);
+                    },
+                    child: CircleAvatar(
+                      radius: 30,
+                      backgroundImage: NetworkImage(url),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );
@@ -897,6 +999,75 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
   }
 
+  void _showLogoutConfirmation() {
+    if (_isLoggingOut) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        bool busy = false;
+        return StatefulBuilder(
+          builder: (context, setDlgState) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Text('Logout', style: TextStyle(fontWeight: FontWeight.bold)),
+            content: Text(
+              'Are you sure you want to log out?',
+              style: TextStyle(fontSize: 14, color: ctx.ssTextSecondary),
+            ),
+            actions: [
+              TextButton(
+                onPressed: busy ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setDlgState(() => busy = true);
+                        if (mounted) setState(() => _isLoggingOut = true);
+                        try {
+                          PresenceService.stop(sendOffline: false);
+                          await ref.read(authRepositoryProvider).signOut();
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) context.go(RouteNames.login);
+                        } catch (e) {
+                          PresenceService.start();
+                          setDlgState(() => busy = false);
+                          if (mounted) {
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  ApiErrorHandler.friendlyMessage(e),
+                                ),
+                              ),
+                            );
+                          }
+                        } finally {
+                          if (mounted) setState(() => _isLoggingOut = false);
+                        }
+                      },
+                child: busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                        ),
+                      )
+                    : const Text('Logout'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   void _showDeleteAccountConfirmation() {
     showDialog(
       context: context,
@@ -957,22 +1128,43 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               child: Row(
                 children: [
                   GestureDetector(
-                    onTap: () {
-                      if (user != null) _showAvatarPicker(user);
-                    },
+                    onTap: _isUploadingAvatar
+                        ? null
+                        : () {
+                            if (user != null) _showAvatarPicker(user);
+                          },
                     child: Stack(
                       children: [
                         CircleAvatar(
                           radius: 34,
-                          backgroundColor: AppColors.primary.withOpacity(0.12),
-                          backgroundImage: avatarUrl != null ? NetworkImage(avatarUrl) : null,
-                          child: avatarUrl == null
+                          backgroundColor: context.ssPrimary.withValues(alpha: 0.14),
+                          backgroundImage: _avatarImageProvider(avatarUrl),
+                          child: _avatarImageProvider(avatarUrl) == null
                               ? Text(
                                   userName.isNotEmpty ? userName[0].toUpperCase() : 'U',
-                                  style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: AppColors.primary),
+                                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: context.ssPrimary),
                                 )
                               : null,
                         ),
+                        if (_isUploadingAvatar)
+                          Positioned.fill(
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Center(
+                                child: SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.2,
+                                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         Positioned(
                           bottom: 0,
                           right: 0,
@@ -990,9 +1182,22 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(userName, style: AppTypography.headlineSmall.copyWith(color: context.ssTextPrimary)),
+                        Text(
+                          userName,
+                          style: AppTypography.headlineSmall.copyWith(color: context.ssTextPrimary),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         const SizedBox(height: 2),
-                        Text(userEmail, style: AppTypography.bodySmall.copyWith(color: context.ssTextSecondary)),
+                        Text(
+                          userEmail,
+                          style: AppTypography.bodySmall.copyWith(
+                            color: context.ssTextSecondary,
+                            fontSize: 12.5,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         const SizedBox(height: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
@@ -1185,19 +1390,73 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  SegmentedButton<ThemeMode>(
-                    segments: const [
-                      ButtonSegment(value: ThemeMode.system, icon: Icon(Icons.brightness_auto_rounded, size: 16), label: Text('System')),
-                      ButtonSegment(value: ThemeMode.light, icon: Icon(Icons.light_mode_rounded, size: 16), label: Text('Light')),
-                      ButtonSegment(value: ThemeMode.dark, icon: Icon(Icons.dark_mode_rounded, size: 16), label: Text('Dark')),
-                    ],
-                    selected: {themeMode},
-                    onSelectionChanged: (sel) {
-                      if (sel.isNotEmpty) {
-                        ref.read(themeModeProvider.notifier).setThemeMode(sel.first);
-                      }
-                    },
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: context.ssInputFill,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: context.ssBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        for (final opt in const [
+                          (mode: ThemeMode.system, icon: Icons.brightness_auto_rounded, label: 'System'),
+                          (mode: ThemeMode.light, icon: Icons.light_mode_rounded, label: 'Light'),
+                          (mode: ThemeMode.dark, icon: Icons.dark_mode_rounded, label: 'Dark'),
+                        ])
+                          Expanded(
+                            child: Semantics(
+                              button: true,
+                              selected: themeMode == opt.mode,
+                              label: '${opt.label} theme',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () => ref.read(themeModeProvider.notifier).setThemeMode(opt.mode),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  height: 42,
+                                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                                  decoration: BoxDecoration(
+                                    color: themeMode == opt.mode ? context.ssPrimary : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          opt.icon,
+                                          size: 16,
+                                          color: themeMode == opt.mode
+                                              ? context.ssOnPrimary
+                                              : context.ssTextSecondary,
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          opt.label,
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          overflow: TextOverflow.visible,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: themeMode == opt.mode
+                                                ? context.ssOnPrimary
+                                                : context.ssTextPrimary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -1267,25 +1526,32 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ),
             const SizedBox(height: 24),
 
-            // Sign Out
+            // Sign Out (with Confirmation Popup & Duplicate-Tap Guard)
             OutlinedButton(
-              onPressed: () async {
-                await ref.read(authRepositoryProvider).signOut();
-              },
+              onPressed: _isLoggingOut ? null : _showLogoutConfirmation,
               style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.primary,
-                side: const BorderSide(color: AppColors.primary, width: 1.5),
+                foregroundColor: context.ssPrimary,
+                side: BorderSide(color: context.ssPrimary, width: 1.5),
                 minimumSize: const Size(double.infinity, 50),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               ),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.logout_rounded, size: 20),
-                  SizedBox(width: 8),
-                  Text('Sign Out', style: TextStyle(fontWeight: FontWeight.w700)),
-                ],
-              ),
+              child: _isLoggingOut
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        valueColor: AlwaysStoppedAnimation<Color>(context.ssPrimary),
+                      ),
+                    )
+                  : const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.logout_rounded, size: 20),
+                        SizedBox(width: 8),
+                        Text('Logout', style: TextStyle(fontWeight: FontWeight.w700)),
+                      ],
+                    ),
             ),
             const SizedBox(height: 12),
 

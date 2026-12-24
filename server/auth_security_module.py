@@ -277,15 +277,17 @@ def send_fcm_push(db, target_user_id, title, body, category="chat", data=None, i
         )
         creds.refresh(GoogleAuthRequest())
         fcm_url = f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
+        is_high_priority = is_emergency or category in ("love_pulse", "call", "incoming_call", "chat", "chat_message")
+        channel_id = "soulsync_love_pulse" if category == "love_pulse" else "soulsync_alerts"
         payload = {
             "message": {
                 "token": tok_rec["token"],
                 "notification": {"title": title, "body": display_body},
                 "data": {str(k): str(v) for k, v in (data or {}).items()},
                 "android": {
-                    "priority": "HIGH" if is_emergency else "NORMAL",
+                    "priority": "HIGH" if is_high_priority else "NORMAL",
                     "notification": {
-                        "channel_id": "soulsync_alerts",
+                        "channel_id": channel_id,
                         "default_sound": bool(notif_prefs.get("sound", True)),
                         "default_vibrate_timings": bool(notif_prefs.get("vibration", True)),
                     },
