@@ -242,11 +242,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 (m.isSending || m.isFailed) &&
                 (m.clientMsgId == null || !serverClientIds.contains(m.clientMsgId)))
             .toList();
-        final merged = [...serverMsgs, ...pendingOrFailed];
+        final merged = [...serverMsgs, ...pendingOrFailed]
+          ..sort((a, b) {
+            final cmp = a.createdAt.compareTo(b.createdAt);
+            return cmp != 0 ? cmp : a.id.compareTo(b.id);
+          });
 
         if (mounted) {
           final hadNew = serverMsgs.length >
               _messages.where((m) => !m.isFailed && !m.isSending).length;
+          final hasUnreadFromPartner = serverMsgs.any(
+            (m) => m.senderId != user.id && !m.isRead,
+          );
           setState(() {
             _messages = merged;
             _hasMore = data['has_more'] == true;
@@ -255,8 +262,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           if (!isBackground || (hadNew && wasNearBottom)) {
             _scrollToBottom();
           }
-          if (!isBackground || hadNew) {
+          if (hasUnreadFromPartner) {
             _markRead(coupleId);
+          }
+          if (!isBackground || hadNew) {
             await _checkIncomingLoveEffects(user.id, serverMsgs);
           }
           if (_searchQuery.isEmpty) {
@@ -471,9 +480,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ChatMessage.fromJson(jsonDecode(res.body)['message'] as Map<String, dynamic>);
         if (mounted) {
           setState(() {
-            final idx = _messages.indexWhere((m) => m.id == optimistic.id);
-            if (idx != -1) _messages[idx] = serverMsg;
+            final idx = _messages.indexWhere(
+              (m) =>
+                  m.id == optimistic.id ||
+                  m.id == serverMsg.id ||
+                  (optimistic.clientMsgId != null &&
+                      m.clientMsgId == optimistic.clientMsgId),
+            );
+            if (idx != -1) {
+              _messages[idx] = serverMsg;
+            } else {
+              _messages.add(serverMsg);
+            }
+            _messages.sort((a, b) {
+              final cmp = a.createdAt.compareTo(b.createdAt);
+              return cmp != 0 ? cmp : a.id.compareTo(b.id);
+            });
           });
+          _saveCachedMessages(
+            coupleId,
+            _messages.where((m) => !m.isFailed && !m.isSending).toList(),
+          );
         }
       } else {
         _markLocalFailed(optimistic.id);

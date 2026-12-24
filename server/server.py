@@ -160,9 +160,9 @@ GAME_BANKS = {
     ]
 }
 
-def load_db():
+def load_db(force_fresh=False):
     if db_backend.is_postgres_enabled():
-        return db_backend.load_pg_db(_ensure_db_structure, fallback_seed_file=DB_FILE)
+        return db_backend.load_pg_db(_ensure_db_structure, fallback_seed_file=DB_FILE, force_fresh=force_fresh)
     if os.path.exists(DB_FILE):
         try:
             with open(DB_FILE, "r", encoding="utf-8") as f:
@@ -1054,28 +1054,40 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             self._set_headers(404)
             self.wfile.write(json.dumps({"error": "Endpoint not found"}).encode("utf-8"))
 
+    def _mark_messages_delivered(self, couple_id, reader_id):
+        with db_backend.DB_LOCK:
+            fresh_db = load_db(force_fresh=True)
+            changed = False
+            for m in fresh_db.get("chat_messages", []):
+                if m.get("couple_id") == couple_id and m.get("sender_id") != reader_id and not m.get("delivered"):
+                    m["delivered"] = True
+                    changed = True
+            if changed:
+                save_db(fresh_db)
+
     # ---------------- POST ROUTES ----------------
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        try:
-            db = load_db()
-        except db_backend.DatabaseUnavailableError:
-            self._set_headers(503)
-            self.wfile.write(json.dumps({"error": "We are experiencing a temporary service issue. Please try again later."}).encode("utf-8"))
-            return
-
-        if not admin_config_module.enforce_route_feature(
-            path, db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
-        ):
-            return
         data = self._read_json()
         now_iso = datetime.utcnow().isoformat() + "Z"
+        # Serialize read-modify-write across concurrent POST requests so stale snapshots
+        # (e.g. typing, read receipts, presence heartbeats) can NEVER overwrite newly saved messages.
+        with db_backend.DB_LOCK:
+            try:
+                db = load_db(force_fresh=True)
+            except db_backend.DatabaseUnavailableError:
+                self._set_headers(503)
+                self.wfile.write(json.dumps({"error": "We are experiencing a temporary service issue. Please try again later."}).encode("utf-8"))
+                return
 
-        if not admin_config_module.enforce_route_feature(
-            path, db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
-        ):
-            return
+            if not admin_config_module.enforce_route_feature(
+                path, db, lambda c, p: (self._set_headers(c), self.wfile.write(json.dumps(p).encode("utf-8")))
+            ):
+                return
+            self._handle_post_locked(path, data, db, now_iso)
+
+    def _handle_post_locked(self, path, data, db, now_iso):
 
         # 0A. DEDICATED ADMIN LOGIN
         if path == "/api/admin/login":
@@ -3065,12 +3077,15 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
                 return
             reader_id = auth_user["id"]
+            changed = False
             for m in db.get("chat_messages", []):
-                if m.get("couple_id") == couple_id and m.get("sender_id") != reader_id:
+                if m.get("couple_id") == couple_id and m.get("sender_id") != reader_id and not m.get("is_read"):
                     m["is_read"] = True
-            save_db(db)
+                    changed = True
+            if changed:
+                save_db(db)
             self._set_headers(200)
-            self.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
+            self.wfile.write(json.dumps({"status": "success", "updated": changed}).encode("utf-8"))
 
         # CHAT: TYPING INDICATOR
         elif path == "/api/chat/typing":
@@ -3081,8 +3096,10 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": err}).encode("utf-8"))
                 return
             is_typing = bool(data.get("is_typing", False))
-            db.setdefault("typing_status", {}).setdefault(couple_id, {})[auth_user["id"]] = is_typing
-            save_db(db)
+            c_typing = db.setdefault("typing_status", {}).setdefault(couple_id, {})
+            if c_typing.get(auth_user["id"]) != is_typing:
+                c_typing[auth_user["id"]] = is_typing
+                save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
 

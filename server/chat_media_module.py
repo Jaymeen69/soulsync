@@ -1,6 +1,7 @@
 import base64
 import json
 import random
+import uuid
 from datetime import datetime, timezone
 
 import admin_config_module
@@ -139,12 +140,19 @@ def handle_get_messages(handler, db, query, send_json):
     if search_query:
         msgs = [m for m in msgs if search_query in (m.get("content") or "").lower()]
 
-    msgs.sort(key=lambda x: x.get("created_at", ""))
+    msgs.sort(key=lambda x: (x.get("created_at", ""), x.get("id", "")))
 
     # Mark partner's messages as delivered once partner fetches them
+    delivered_changed = False
     for m in msgs:
         if m.get("sender_id") != uid and not m.get("delivered"):
             m["delivered"] = True
+            delivered_changed = True
+    if delivered_changed and callable(getattr(handler, "_mark_messages_delivered", None)):
+        try:
+            handler._mark_messages_delivered(couple_id, uid)
+        except Exception:
+            pass
 
     if after_ts:
         msgs = [m for m in msgs if (m.get("created_at") or "") > after_ts]
@@ -217,7 +225,7 @@ def handle_post_message(handler, db, data, save_db_fn, send_json):
         return
 
     new_msg = {
-        "id": f"msg_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{random.randint(1000, 9999)}",
+        "id": f"msg_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}",
         "client_msg_id": client_msg_id or None,
         "couple_id": couple_id,
         "sender_id": user["id"],
@@ -246,27 +254,6 @@ def handle_post_message(handler, db, data, save_db_fn, send_json):
     elif media_type == "voice":
         stats["voice_messages"] = stats.get("voice_messages", 0) + 1
 
-    # Push notification to partner for new message / Love Effect
-    couple = next((c for c in db.get("couples", []) if c.get("id") == couple_id), None)
-    if couple:
-        pid = couple.get("p2_id") if couple.get("p1_id") == user["id"] else couple.get("p1_id")
-        if pid:
-            sender_disp = new_msg["sender_name"]
-            preview_body = content[:80] if content else ("Sent a Love Effect ✨" if effect_id else f"Sent {media_type}")
-            auth_security_module.send_fcm_push(
-                db,
-                pid,
-                f"💬 {sender_disp}",
-                preview_body,
-                category="chat",
-                data={
-                    "type": "chat_message",
-                    "couple_id": couple_id,
-                    "message_id": new_msg["id"],
-                    "effect_id": effect_id or "",
-                },
-            )
-
     # Record streak activity
     s_dict = db.setdefault("streaks", {}).setdefault(
         couple_id,
@@ -287,24 +274,40 @@ def handle_post_message(handler, db, data, save_db_fn, send_json):
         if s_dict["current_streak"] > s_dict.get("longest_streak", 0):
             s_dict["longest_streak"] = s_dict["current_streak"]
 
-    # Send privacy-aware push notification
-    sender_name = new_msg["sender_name"]
-    if media_type == "image":
-        preview = f"{sender_name} sent a photo"
-    elif media_type == "voice":
-        preview = f"{sender_name} sent a voice message"
-    else:
-        preview = content[:100]
-    _send_partner_push(
-        db,
-        couple_id,
-        user,
-        sender_name,
-        preview,
-        {"type": "chat_message", "couple_id": couple_id, "message_id": new_msg["id"]},
-    )
+    # Persist message FIRST — push notification failure must NEVER lose the message
+    try:
+        save_db_fn(db)
+    except Exception:
+        send_json(503, {"error": "Message could not be saved right now. Please retry."})
+        return
 
-    save_db_fn(db)
+    # Send single privacy-aware push notification (best-effort, non-blocking for persistence)
+    try:
+        sender_name = new_msg["sender_name"]
+        if media_type == "image":
+            preview = f"{sender_name} sent a photo"
+        elif media_type == "voice":
+            preview = f"{sender_name} sent a voice message"
+        elif effect_id and not content:
+            preview = f"{sender_name} sent a Love Effect ✨"
+        else:
+            preview = content[:100]
+        _send_partner_push(
+            db,
+            couple_id,
+            user,
+            sender_name,
+            preview,
+            {
+                "type": "chat_message",
+                "couple_id": couple_id,
+                "message_id": new_msg["id"],
+                "effect_id": effect_id or "",
+            },
+        )
+    except Exception:
+        pass
+
     send_json(201, {"status": "success", "message": new_msg})
 
 

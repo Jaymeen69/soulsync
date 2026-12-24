@@ -207,12 +207,16 @@ def check_db_health_fast():
     return False, "postgresql_unavailable", 0
 
 
-def load_pg_db(ensure_fn, fallback_seed_file=None):
+def load_pg_db(ensure_fn, fallback_seed_file=None, force_fresh=False):
     """Load all collections from PostgreSQL with short-TTL write-through cache."""
     global _PG_CACHE_DATA, _PG_CACHE_TS
     with DB_LOCK:
         now = time.monotonic()
-        if _PG_CACHE_DATA is not None and (now - _PG_CACHE_TS) < _PG_CACHE_TTL_SECONDS:
+        if (
+            not force_fresh
+            and _PG_CACHE_DATA is not None
+            and (now - _PG_CACHE_TS) < _PG_CACHE_TTL_SECONDS
+        ):
             _DB_METRICS["load_cache_hits"] += 1
             return copy.deepcopy(_PG_CACHE_DATA)
         t0 = time.monotonic()
