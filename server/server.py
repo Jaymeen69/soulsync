@@ -430,6 +430,109 @@ def _set_user_presence(db, user_id, is_online):
         u["last_active"] = now_iso
 
 
+def _is_couple_status_active(status):
+    s = str(status or "").strip().lower()
+    if not s:
+        return False
+    return ("disconnect" not in s) and ("archived" not in s) and ("inactive" not in s)
+
+
+def _get_active_couple_for_user(db, user):
+    """Return the user's genuinely active couple record, or None if unpaired or stale."""
+    if not user:
+        return None
+    cid = (user.get("couple_id") or "").strip()
+    if not cid:
+        return None
+    couple = next(
+        (
+            c for c in db.get("couples", [])
+            if c.get("id") == cid and _is_couple_status_active(c.get("status")) and c.get("p2_id")
+        ),
+        None,
+    )
+    return couple
+
+
+def _clear_stale_couple_ref_if_inactive(db, user):
+    """Clear a stale couple_id/partner pointer when it no longer points to an active couple.
+    Never deletes chat history, memories, or archived couple records.
+    """
+    if not user or not user.get("couple_id"):
+        return False
+    if _get_active_couple_for_user(db, user) is not None:
+        return False
+    user["couple_id"] = None
+    user["partner"] = None
+    user["partner_name"] = None
+    return True
+
+
+def _unpair_couple_atomic(db, user_id=None, couple_id=None, status_label="Disconnected"):
+    """Atomically unpair both partners, stop live safety sharing, and cancel pending requests.
+    Preserves all chat history, memories, letters, accounts, and archived couple records.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    target_user = next((u for u in db.get("users", []) if u.get("id") == user_id), None) if user_id else None
+    cid = (couple_id or (target_user.get("couple_id") if target_user else "") or "").strip()
+    couple = next((c for c in db.get("couples", []) if c.get("id") == cid), None) if cid else None
+    if not couple and user_id:
+        couple = next(
+            (
+                c for c in db.get("couples", [])
+                if user_id in (c.get("p1_id"), c.get("p2_id")) and _is_couple_status_active(c.get("status"))
+            ),
+            None,
+        )
+        if couple:
+            cid = couple.get("id") or ""
+    if not cid and not couple:
+        if target_user and _clear_stale_couple_ref_if_inactive(db, target_user):
+            return None, {target_user["id"]}
+        return None, set()
+
+    affected_uids = set()
+    if couple:
+        couple["status"] = status_label
+        couple["unlinked_at"] = now_iso
+        for pid in (couple.get("p1_id"), couple.get("p2_id")):
+            if pid:
+                affected_uids.add(pid)
+    if target_user and target_user.get("id"):
+        affected_uids.add(target_user["id"])
+
+    for u in db.get("users", []):
+        if (cid and u.get("couple_id") == cid) or u.get("id") in affected_uids:
+            # Clear both partners belonging to this disconnected couple (never touch another active couple)
+            if not cid or u.get("couple_id") == cid or u.get("id") in affected_uids:
+                active_other = (
+                    u.get("couple_id")
+                    and u.get("couple_id") != cid
+                    and _get_active_couple_for_user(db, u) is not None
+                )
+                if not active_other:
+                    u["couple_id"] = None
+                    u["partner"] = None
+                    u["partner_name"] = None
+                    affected_uids.add(u.get("id"))
+
+    for uid_key, s_obj in list(db.get("safety_sessions", {}).items()):
+        if uid_key in affected_uids or (cid and s_obj.get("couple_id") == cid):
+            s_obj["status"] = "stopped"
+            s_obj["driving_mode"] = False
+            if isinstance(s_obj.get("consents"), dict):
+                s_obj["consents"]["location"] = False
+            db.get("safety_locations", {}).pop(uid_key, None)
+
+    for r in db.get("couple_requests", []):
+        if r.get("status") == "pending" and (
+            r.get("from_id") in affected_uids or r.get("target_id") in affected_uids
+        ):
+            r["status"] = "cancelled"
+
+    return cid or None, affected_uids
+
+
 class SoulSyncAPIHandler(BaseHTTPRequestHandler):
     def _set_headers(self, status=200, content_length=None):
         self.send_response(status)
@@ -687,7 +790,7 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             partner_info = None
             if couple_id:
                 for c in db.get("couples", []):
-                    if c.get("id") == couple_id and c.get("status") != "Disconnected" and c.get("p2_id"):
+                    if c.get("id") == couple_id and _is_couple_status_active(c.get("status")) and c.get("p2_id"):
                         couple_data = dict(c)
                         rel_date_str = couple_data.get("relationship_start_date")
                         if rel_date_str:
@@ -2308,13 +2411,16 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     self.wfile.write(json.dumps({"error": "Requester account not found or inactive."}).encode("utf-8"))
                     return
 
-                if requester.get("couple_id"):
+                stale_cleared = _clear_stale_couple_ref_if_inactive(db, requester)
+                if _get_active_couple_for_user(db, requester):
                     self._set_headers(409)
                     self.wfile.write(json.dumps({"error": "You are already connected with a partner."}).encode("utf-8"))
                     return
 
                 # Check: Prevent connecting to self
                 if requester.get("invite_code") == target_code:
+                    if stale_cleared:
+                        save_db(db)
                     self._set_headers(400)
                     self.wfile.write(json.dumps({"error": "You cannot connect with your own invitation code."}).encode("utf-8"))
                     return
@@ -2327,11 +2433,16 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                         break
 
                 if not target_user:
+                    if stale_cleared:
+                        save_db(db)
                     self._set_headers(404)
                     self.wfile.write(json.dumps({"error": "Invalid or expired partner code. Please check with your partner."}).encode("utf-8"))
                     return
 
-                if target_user.get("couple_id"):
+                stale_cleared = _clear_stale_couple_ref_if_inactive(db, target_user) or stale_cleared
+                if _get_active_couple_for_user(db, target_user):
+                    if stale_cleared:
+                        save_db(db)
                     self._set_headers(409)
                     self.wfile.write(json.dumps({"error": "This user is already connected with another partner."}).encode("utf-8"))
                     return
@@ -2401,7 +2512,9 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     self.wfile.write(json.dumps({"error": "One of the accounts is unavailable or deactivated."}).encode("utf-8"))
                     return
 
-                if u1.get("couple_id") or u2.get("couple_id"):
+                _clear_stale_couple_ref_if_inactive(db, u1)
+                _clear_stale_couple_ref_if_inactive(db, u2)
+                if _get_active_couple_for_user(db, u1) or _get_active_couple_for_user(db, u2):
                     self._set_headers(409)
                     self.wfile.write(json.dumps({"error": "One of the users is already connected with a partner."}).encode("utf-8"))
                     return
@@ -2493,21 +2606,29 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                     self._set_headers(404)
                     self.wfile.write(json.dumps({"error": "Your account is unavailable or deactivated."}).encode("utf-8"))
                     return
-                if requester.get("couple_id"):
+                stale_cleared = _clear_stale_couple_ref_if_inactive(db, requester)
+                if _get_active_couple_for_user(db, requester):
                     self._set_headers(409)
                     self.wfile.write(json.dumps({"error": "You are already connected with a partner."}).encode("utf-8"))
                     return
                 if requester.get("invite_code") == target_code:
+                    if stale_cleared:
+                        save_db(db)
                     self._set_headers(400)
                     self.wfile.write(json.dumps({"error": "You cannot scan your own QR code."}).encode("utf-8"))
                     return
 
                 target_user = next((u for u in db["users"] if u.get("invite_code") == target_code), None)
                 if not target_user or not target_user.get("is_active", True):
+                    if stale_cleared:
+                        save_db(db)
                     self._set_headers(404)
                     self.wfile.write(json.dumps({"error": "This QR code is invalid, expired, or has been regenerated."}).encode("utf-8"))
                     return
-                if target_user.get("couple_id"):
+                stale_cleared = _clear_stale_couple_ref_if_inactive(db, target_user) or stale_cleared
+                if _get_active_couple_for_user(db, target_user):
+                    if stale_cleared:
+                        save_db(db)
                     self._set_headers(409)
                     self.wfile.write(json.dumps({"error": "This user is already connected with another partner."}).encode("utf-8"))
                     return
@@ -2656,22 +2777,26 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
                 return
             with DB_LOCK:
                 user = next((u for u in db["users"] if u.get("id") == user_id), None)
-                if not user or not user.get("couple_id"):
+                if not user:
+                    self._set_headers(404)
+                    self.wfile.write(json.dumps({"error": "User not found."}).encode("utf-8"))
+                    return
+                active_couple = _get_active_couple_for_user(db, user)
+                if not active_couple and not user.get("couple_id"):
                     self._set_headers(400)
                     self.wfile.write(json.dumps({"error": "No active partner connection to disconnect."}).encode("utf-8"))
                     return
-                cid = user["couple_id"]
-                couple = next((c for c in db.get("couples", []) if c.get("id") == cid), None)
-                if couple:
-                    couple["status"] = "Disconnected"
-                for u in db["users"]:
-                    if u.get("couple_id") == cid:
-                        u["couple_id"] = None
-                        u["partner"] = None
-                        sess = db.get("safety_sessions", {}).get(u.get("id"))
-                        if sess:
-                            sess["status"] = "stopped"
-                            sess["driving_mode"] = False
+                cid, _ = _unpair_couple_atomic(
+                    db,
+                    user_id=user_id,
+                    couple_id=active_couple["id"] if active_couple else user.get("couple_id"),
+                    status_label="Disconnected",
+                )
+                if cid:
+                    try:
+                        safesync_module.broadcast_safety_update(cid, "consent_changed", {"status": "unlinked"})
+                    except Exception:
+                        pass
                 save_db(db)
             self._set_headers(200)
             self.wfile.write(json.dumps({"status": "success", "message": "Partner disconnected."}).encode("utf-8"))
@@ -3617,20 +3742,17 @@ class SoulSyncAPIHandler(BaseHTTPRequestHandler):
             couple_id = data.get("couple_id")
             user = next((u for u in db.get("users", []) if u.get("id") == user_id), None)
             if user:
-                user["couple_id"] = None
-                user["partner_name"] = None
-                couple = next((c for c in db.get("couples", []) if c.get("id") == couple_id), None)
-                if couple:
-                    couple["status"] = "Archived (Disconnected)"
-                    couple["unlinked_at"] = datetime.utcnow().isoformat() + "Z"
-                # Revoke SoulSafe location sharing & agreements on unlink
-                for uid, s in db.get("safety_sessions", {}).items():
-                    if s.get("couple_id") == couple_id:
-                        s["status"] = "stopped"
-                        s["consents"]["location"] = False
-                        db.get("safety_locations", {}).pop(uid, None)
-                if couple_id:
-                    safesync_module.broadcast_safety_update(couple_id, "consent_changed", {"status": "unlinked"})
+                cid, _ = _unpair_couple_atomic(
+                    db,
+                    user_id=user_id,
+                    couple_id=couple_id or user.get("couple_id"),
+                    status_label="Archived (Disconnected)",
+                )
+                if cid:
+                    try:
+                        safesync_module.broadcast_safety_update(cid, "consent_changed", {"status": "unlinked"})
+                    except Exception:
+                        pass
                 save_db(db)
                 self._set_headers(200)
                 self.wfile.write(json.dumps({"status": "success", "message": "Couple unlinked safely. Shared memories remain preserved in secure archive."}).encode("utf-8"))
